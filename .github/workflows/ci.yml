@@ -87,6 +87,9 @@ jobs:
           cargo test --lib --locked \
             semantic_indexer_runner::typescript_model::tests::normal_scan_ \
             -- --ignored --test-threads=1 --nocapture
+          cargo test --lib --locked \
+            semantic_indexer_runner::typescript_runner::input_boundary_tests::normal_scan_rejects_stale_or_removed_census_inputs_before_worker_or_progress_reuse \
+            -- --exact --ignored --test-threads=1 --nocapture
       - name: Run Windows unit and non-dogfood integration tests
         if: runner.os == 'Windows'
         shell: pwsh
@@ -94,6 +97,7 @@ jobs:
           cargo test --lib --bins --locked
           $tests = @(
             'callee_context',
+            'cli_startup',
             'durable_runtime',
             'file_verdicts_merge',
             'gold',
