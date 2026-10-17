@@ -440,6 +440,8 @@ Exit codes:
 - `0`: complete report with no findings
 - `1`: complete report containing `Slop` or `Kinda Slop`
 - `2`: failed scan; no valid new report was produced
+- `3`: paused at the estimated budget limit; no incomplete report was written.
+  Continue with `sniff resume --budget-usd <higher-limit>`.
 
 ## Development
 
