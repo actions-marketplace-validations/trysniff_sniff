@@ -202,7 +202,6 @@ fn ensure_semantic_progress_family(progress_root: &Path, family: &str) -> Result
     Ok(family_root)
 }
 
-#[cfg(test)]
 fn is_lower_sha256(value: &str) -> bool {
     value.len() == 64
         && value
