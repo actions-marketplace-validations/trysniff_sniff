@@ -2,7 +2,6 @@ use serde::Deserialize;
 use sniff::analyzer::{
     AnalysisRun, analyze_with_client_and_graph_and_journal_with_context_and_records,
 };
-use sniff::benchmark::{BenchmarkCase, BenchmarkPrediction, evaluate};
 use sniff::callgraph::build_references;
 use sniff::config::{LLMConfig, ResolvedConfig, ThresholdsConfig};
 use sniff::llm::LLMClient;
@@ -603,58 +602,6 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
     );
     assert_eq!(method_verdicts.len(), manifest.cases.len());
     assert_eq!(analysis.method_records.len(), manifest.cases.len());
-    let benchmark_cases = manifest
-        .cases
-        .iter()
-        .map(|case| BenchmarkCase {
-            case_id: format!("{}:{}:{}", case.language, case.path, case.method),
-            language: case.language.clone(),
-            expected_tier: match case.tier.as_str() {
-                "slop" => FindingTier::Slop,
-                "kinda_slop" => FindingTier::KindaSlop,
-                "clean" => FindingTier::Clean,
-                "unresolved" => FindingTier::Unresolved,
-                other => panic!("invalid expected tier {other}"),
-            },
-            expected_pattern: case.pattern.clone(),
-            intentional_boundary: case.intentional_boundary,
-        })
-        .collect::<Vec<_>>();
-    let benchmark_predictions = manifest
-        .cases
-        .iter()
-        .map(|case| {
-            let record = analysis
-                .method_records
-                .iter()
-                .find(|record| {
-                    record.method_name == case.method
-                        && record.file_path.replace('\\', "/").ends_with(
-                            &staged_relative_path(&case.path)
-                                .to_string_lossy()
-                                .replace('\\', "/"),
-                        )
-                })
-                .unwrap_or_else(|| panic!("missing benchmark verdict for {}", case.method));
-            BenchmarkPrediction {
-                case_id: format!("{}:{}:{}", case.language, case.path, case.method),
-                tier: record.verdict.tier,
-                pattern: record.pattern.clone(),
-                evidence_valid: !matches!(
-                    record.verdict.tier,
-                    FindingTier::Slop | FindingTier::KindaSlop
-                ) || !record.evidence.is_empty(),
-            }
-        })
-        .collect::<Vec<_>>();
-    let benchmark_metrics = evaluate(&benchmark_cases, &benchmark_predictions)
-        .expect("semantic gold benchmark ledger should be complete");
-    assert!(benchmark_metrics.release_gate_errors().is_empty());
-    assert!(benchmark_metrics.intentional_boundary_cases > 0);
-    assert_eq!(
-        benchmark_metrics.intentional_boundary_false_positive_rate,
-        0.0
-    );
     let mut slop_true_positive = 0usize;
     let mut slop_false_positive = 0usize;
     let mut slop_false_negative = 0usize;
@@ -685,6 +632,13 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
             "wrong tier for {}",
             case.method
         );
+        if case.intentional_boundary {
+            assert!(
+                !matches!(verdict.tier, FindingTier::Slop | FindingTier::KindaSlop),
+                "intentional boundary reported as slop: {}",
+                case.method
+            );
+        }
         if !case.evidence.is_empty() {
             assert!(
                 verdict.evidence.contains(&case.evidence),

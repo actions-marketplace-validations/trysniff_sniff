@@ -5,6 +5,7 @@ use crate::types::{
     SymbolDefinition, SymbolKind, SymbolReference, TypeRecord,
 };
 use std::collections::HashSet;
+#[cfg(test)]
 use std::path::Path;
 
 #[path = "parser_impl_file.rs"]
@@ -34,6 +35,7 @@ pub(in crate::parser) use file::{
 };
 pub(super) use line_index::LineIndex;
 
+#[cfg(test)]
 pub(in crate::parser) fn parse_tree_sitter_source_checked(
     file_path: &str,
     source_bytes: &[u8],

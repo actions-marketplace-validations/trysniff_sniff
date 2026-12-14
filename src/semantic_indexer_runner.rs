@@ -48,13 +48,13 @@ pub(crate) mod typescript_model_output;
 #[path = "semantic_indexer_typescript_model_plans.rs"]
 mod typescript_model_plans;
 
-pub(crate) use recovery::recover_interrupted_semantic_indexing;
 use recovery::{INDEXER_CACHE_DIR, INDEXER_TEMP_DIR, SemanticIndexerRecoveryGuard};
 use typescript_runner::{
     prepare_loose_project as prepare_typescript_loose_project, run_typescript_variants,
     variant_arguments as typescript_variant_arguments,
 };
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemanticIndexerProgressRecovery {
     pub(crate) family: String,
@@ -68,6 +68,7 @@ pub(crate) struct SemanticIndexerProgressRecovery {
     pub(crate) next_durable_unit_id: Option<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn recover_semantic_indexer_progress(
     progress_root: &Path,
 ) -> Result<Vec<SemanticIndexerProgressRecovery>, String> {
@@ -78,6 +79,7 @@ pub(crate) fn recover_semantic_indexer_progress(
     Ok(recovered)
 }
 
+#[cfg(test)]
 fn recover_semantic_progress_family(
     progress_root: &Path,
     family: &str,
@@ -147,6 +149,7 @@ fn recover_semantic_progress_family(
     Ok(recovered)
 }
 
+#[cfg(test)]
 fn semantic_progress_recovery(
     family: &str,
     world: &str,
@@ -192,18 +195,12 @@ fn ensure_semantic_progress_family(progress_root: &Path, family: &str) -> Result
     Ok(family_root)
 }
 
+#[cfg(test)]
 fn is_lower_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
-#[cfg(test)]
-pub(crate) fn install_test_semantic_recovery_marker(root: &Path) -> Result<(), String> {
-    let guard = recovery::SemanticIndexerRecoveryGuard::begin(root)?;
-    std::mem::forget(guard);
-    Ok(())
 }
 
 #[path = "semantic_index_go_calls.rs"]
@@ -221,24 +218,6 @@ mod go_shards;
 #[path = "semantic_indexer_gradle_preparation.rs"]
 mod gradle_preparation;
 
-pub(crate) fn stage_gradle_control_plane_for_project_model(
-    repository: &Path,
-    target: &Path,
-) -> Result<(), String> {
-    gradle_preparation::stage_control_plane(repository, target).map_err(|error| match error {
-        gradle_preparation::KotlinDependencyPreparationError::RepositoryRejected(detail)
-        | gradle_preparation::KotlinDependencyPreparationError::InfrastructureFailed(detail) => {
-            detail
-        }
-    })
-}
-
-pub(crate) fn promote_gradle_cache_for_project_model(
-    source: &Path,
-    destination: &Path,
-) -> Result<String, String> {
-    gradle_preparation::transfer_cache(source, destination)
-}
 use go_project::require_go_project_root;
 #[cfg(windows)]
 #[path = "semantic_indexer_gradle_windows.rs"]
@@ -388,6 +367,7 @@ pub(crate) async fn run_required_indexers_exhaustive_typed_scoped(
     .and_then(into_unqualified_batch_outcome)
 }
 
+#[cfg(test)]
 pub(crate) async fn run_required_indexers_exhaustive_typed_scoped_with_variants(
     repository_root: &Path,
     files: &[FileRecord],
@@ -421,6 +401,7 @@ pub(crate) async fn run_required_indexers_with_discovered_worlds(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn run_required_indexers_exhaustive_typed_scoped_resumable_with_variants(
     repository_root: &Path,
     files: &[FileRecord],
