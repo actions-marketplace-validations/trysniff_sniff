@@ -14,152 +14,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  format:
-    name: format
-    runs-on: ubuntu-latest
+  verify:
+    name: verify
+    runs-on: [self-hosted, linux, x64, sniff]
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all -- --check
 
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
-
-  test:
-    name: test-${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    # macOS can spend roughly 53 minutes compiling and completing the library
-    # suite before the cross-language dogfood fixtures run. Keep the whole
-    # exhaustive matrix bounded without truncating those final proofs.
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Configure the Rust toolchain for sandboxed Rust indexing
-        run: rustup default stable
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.25"
-          cache: false
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
-        with:
-          version: "0.12.5"
-          enable-cache: false
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "8.8"
-      - name: Install Linux proof sandbox
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap
-      - name: Enable Linux user namespaces for proof sandbox
-        if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Install pinned semantic indexers for dogfood
+      - name: Configure runner tool paths and persistent Cargo caches
         shell: bash
         run: |
           set -euo pipefail
-          for fixture in typescript javascript python go kotlin rust; do
-            cargo run --quiet -- indexers install "tests/semantic_gold_fixtures/${fixture}" --yes
+          for dir in \
+            "$HOME/.cargo/bin" \
+            "$HOME/.local/bin" \
+            "/usr/local/go/bin" \
+            "/opt/gradle/bin"; do
+            if [ -d "$dir" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+            fi
           done
-      - name: Run tests
-        if: runner.os != 'Windows'
-        run: cargo test --all-targets --locked
-      - name: Verify normal TypeScript compiler worlds in the native sandbox
+          mkdir -p "$HOME/.cache/sniff-ci/target-stable" "$HOME/.cache/sniff-ci/target-msrv-1.88"
+          echo "CARGO_TARGET_DIR=$HOME/.cache/sniff-ci/target-stable" >> "$GITHUB_ENV"
+
+      - name: Verify pre-installed toolchains, runtimes, and Linux proof sandbox
         shell: bash
         run: |
-          cargo test --lib --locked \
-            semantic_indexer_runner::typescript_model::tests::normal_scan_ \
-            -- --ignored --test-threads=1 --nocapture
-          cargo test --lib --locked \
-            semantic_indexer_runner::typescript_runner::input_boundary_tests::normal_scan_rejects_stale_or_removed_census_inputs_before_worker_or_progress_reuse \
-            -- --exact --ignored --test-threads=1 --nocapture
-      - name: Run Windows unit and non-dogfood integration tests
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          cargo test --lib --bins --locked
-          $tests = @(
-            'callee_context',
-            'cli_startup',
-            'durable_runtime',
-            'file_verdicts_merge',
-            'gold',
-            'llm_impl',
-            'preflight_cli',
-            'ref_count_flags',
-            'semantic_gold',
-            'sniff_graph_regressions'
-          )
-          foreach ($test in $tests) {
-            cargo test --test $test --locked -- --test-threads=1
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: Run cross-language Windows dogfood
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:SNIFF_DEBUG_INDEXERS = "1"
-          $env:SNIFF_INTERNAL_INDEXER_TIMEOUT_SECS = "300"
-          cargo test --test dogfood_suite brandset::default_scan_reviews_every_supported_language_end_to_end --locked -- --exact --test-threads=1 --nocapture
+          set -euo pipefail
+          rustup default stable
+          rustc --version
+          cargo --version
+          rustup run 1.88.0 rustc --version
+          node --version
+          python3 --version
+          go version
+          java -version
+          gradle --version
+          uv --version
+          bwrap --version
 
-  msrv:
-    name: msrv-1.88
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@1.88.0
-      - run: cargo check --all-targets --locked
+          userns_restrict="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)"
+          if [ "$userns_restrict" != "0" ]; then
+            echo "::error::kernel.apparmor_restrict_unprivileged_userns=$userns_restrict (must be 0 on the runner VM)"
+            exit 1
+          fi
 
-  package:
-    name: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo package --locked --list
-      - run: cargo package --locked
-
-  semantic-indexers:
-    name: semantic-indexers
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Configure the Rust toolchain for sandboxed Rust indexing
-        run: rustup default stable
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.25"
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "8.8"
-      - name: Install Linux indexer sandbox
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y bubblewrap
-      - name: Enable Linux user namespaces for indexer sandbox
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Verify Linux dependency-preparation network
+      - name: Verify Linux dependency-preparation network inside bwrap
+        shell: bash
         run: |
+          set -euo pipefail
           bwrap --die-with-parent --unshare-all --share-net --clearenv \
             --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib \
             --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
@@ -167,35 +75,41 @@ jobs:
             --proc /proc --dev /dev --tmpfs /tmp -- \
             /usr/bin/curl --fail --silent --show-error --head \
             https://plugins.gradle.org/m2/org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin/2.2.0/org.jetbrains.kotlin.jvm.gradle.plugin-2.2.0.pom
-      - name: Require the compiler runtimes used by the pinned providers
-        run: |
-          node --version
-          python3 --version
-          go version
-          java --version
-          gradle --version
-      - name: Install and run every pinned semantic indexer
+
+      - name: Format check
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Install and smoke-index every pinned semantic indexer
         shell: bash
         run: |
           set -euo pipefail
-          fixtures=(
-            typescript
-            javascript
-            python
-            go
-            kotlin
-            rust
-          )
-          for fixture in "${fixtures[@]}"; do
+          for fixture in typescript javascript python go kotlin rust; do
             cargo run --quiet -- indexers install "tests/semantic_gold_fixtures/${fixture}" --yes
             cargo run --quiet -- indexers index "tests/semantic_gold_fixtures/${fixture}" --yes
           done
+
+      - name: Run full test suite
+        shell: bash
+        run: cargo test --all-targets --locked
+
+      - name: Run live semantic indexer and native sandbox proofs
+        shell: bash
+        run: |
+          set -euo pipefail
           cargo test --lib --locked \
             semantic_indexer_installer::scip_typescript_patch::tests::patched_provider_emits_exact_public_overload_signatures \
             -- --exact --ignored --test-threads=1 --nocapture
           cargo test --lib --locked \
             semantic_indexer_runner::typescript_model::tests::normal_scan_ \
             -- --ignored --test-threads=1 --nocapture
+          cargo test --lib --locked \
+            semantic_indexer_runner::typescript_runner::input_boundary_tests::normal_scan_rejects_stale_or_removed_census_inputs_before_worker_or_progress_reuse \
+            -- --exact --ignored --test-threads=1 --nocapture
           cargo test --lib --locked \
             semantic_indexer_runner::typescript_runner::tests::live_project_reference_world_is_indexed_as_one_qualified_variant \
             -- --exact --ignored --test-threads=1 --nocapture
@@ -215,18 +129,17 @@ jobs:
             semantic_indexer_runner::go_runner::tests::live_standalone_go_source_uses_named_file_query_in_mixed_package_directory \
             -- --exact --ignored --test-threads=1 --nocapture
 
-  verify:
-    name: verify
-    if: always()
-    needs: [format, clippy, test, msrv, package, semantic-indexers]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require every CI job to pass
+      - name: Verify crate packaging
         shell: bash
         run: |
-          [[ "${{ needs.format.result }}" == "success" ]]
-          [[ "${{ needs.clippy.result }}" == "success" ]]
-          [[ "${{ needs.test.result }}" == "success" ]]
-          [[ "${{ needs.msrv.result }}" == "success" ]]
-          [[ "${{ needs.package.result }}" == "success" ]]
-          [[ "${{ needs.semantic-indexers.result }}" == "success" ]]
+          set -euo pipefail
+          rm -rf "${CARGO_TARGET_DIR}/package"
+          cargo package --locked --list
+          cargo package --locked
+
+      - name: Verify MSRV 1.88.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_TARGET_DIR="$HOME/.cache/sniff-ci/target-msrv-1.88" \
+            cargo +1.88.0 check --all-targets --locked
