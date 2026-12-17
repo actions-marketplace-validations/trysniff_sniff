@@ -58,43 +58,251 @@ fn high_confidence_token_kind(line: &str) -> Option<&'static str> {
         }
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    let has_secret_name = [
+    if has_credential_assignment(trimmed) {
+        return Some("credential-like assignment");
+    }
+    None
+}
+
+fn has_credential_assignment(trimmed: &str) -> bool {
+    if trimmed.starts_with("//")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with("--")
+        || trimmed.starts_with("type ")
+        || trimmed.starts_with("interface ")
+        || trimmed.starts_with("export type ")
+        || trimmed.starts_with("export interface ")
+    {
+        return false;
+    }
+
+    let bytes = trimmed.as_bytes();
+    for (index, &byte) in bytes.iter().enumerate() {
+        let is_assign = match byte {
+            b'=' => {
+                let prev = index.checked_sub(1).and_then(|pos| bytes.get(pos)).copied();
+                let next = bytes.get(index + 1).copied();
+                !matches!(prev, Some(b'=' | b'!' | b'<' | b'>'))
+                    && !matches!(next, Some(b'=' | b'>'))
+            }
+            b':' => {
+                let prev = index.checked_sub(1).and_then(|pos| bytes.get(pos)).copied();
+                let next = bytes.get(index + 1).copied();
+                prev != Some(b':') && next != Some(b':')
+            }
+            _ => false,
+        };
+        if !is_assign {
+            continue;
+        }
+        let Some(lhs) = trimmed.get(..index) else {
+            continue;
+        };
+        let Some(rhs) = trimmed.get(index + 1..) else {
+            continue;
+        };
+        let Some(literal) = leading_quoted_literal(rhs) else {
+            continue;
+        };
+        if !looks_like_secret_literal(literal) {
+            continue;
+        }
+        let Some(key_name) = assignment_key_name(lhs, byte == b'=') else {
+            continue;
+        };
+        if is_secret_key_name(&key_name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn assignment_key_name(lhs: &str, allow_type_annotation: bool) -> Option<String> {
+    let mut segment = lhs.trim_end();
+    if allow_type_annotation && let Some(colon) = segment.rfind(':') {
+        let after_colon = segment[colon + 1..].trim();
+        if !after_colon.is_empty()
+            && !after_colon.contains(['(', ')', '{', '}', ',', ';', '"', '\''])
+        {
+            segment = segment[..colon].trim_end();
+        }
+    }
+    segment = segment.trim_end_matches(['?', '!']).trim_end();
+    if let Some(unquoted) = segment
+        .strip_suffix('"')
+        .and_then(|rest| rest.rsplit_once('"').map(|(_, name)| name))
+        .or_else(|| {
+            segment
+                .strip_suffix('\'')
+                .and_then(|rest| rest.rsplit_once('\'').map(|(_, name)| name))
+        })
+    {
+        return (!unquoted.is_empty()).then(|| unquoted.to_ascii_lowercase());
+    }
+    let start = segment
+        .rfind(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+        .map_or(0, |pos| pos + 1);
+    let ident = &segment[start..];
+    (!ident.is_empty()).then(|| ident.to_ascii_lowercase())
+}
+
+fn is_secret_key_name(key: &str) -> bool {
+    const NON_SECRET_SUFFIXES: &[&str] = &[
+        "error",
+        "errors",
+        "message",
+        "msg",
+        "label",
+        "prompt",
+        "placeholder",
+        "hint",
+        "help",
+        "header",
+        "headers",
+        "field",
+        "param",
+        "env",
+        "envvar",
+        "env_var",
+        "name",
+        "path",
+        "file",
+        "url",
+        "uri",
+        "endpoint",
+        "mode",
+        "kind",
+        "type",
+        "format",
+        "pattern",
+        "regex",
+        "prefix",
+        "suffix",
+        "description",
+        "title",
+        "status",
+    ];
+    let normalized = key.replace('-', "_");
+    let segments = normalized.split('_').collect::<Vec<_>>();
+    if segments
+        .last()
+        .is_some_and(|last| NON_SECRET_SUFFIXES.contains(last))
+    {
+        return false;
+    }
+    if NON_SECRET_SUFFIXES
+        .iter()
+        .any(|suffix| normalized.len() > suffix.len() && normalized.ends_with(suffix))
+    {
+        return false;
+    }
+    matches!(
+        normalized.as_str(),
+        "api_key"
+            | "apikey"
+            | "secret"
+            | "secret_key"
+            | "secretkey"
+            | "client_secret"
+            | "clientsecret"
+            | "password"
+            | "passwd"
+            | "access_token"
+            | "accesstoken"
+            | "auth_token"
+            | "authtoken"
+            | "bearer_token"
+            | "bearertoken"
+            | "private_key"
+            | "privatekey"
+    ) || [
         "api_key",
         "apikey",
         "secret",
         "password",
         "access_token",
         "auth_token",
+        "private_key",
     ]
     .iter()
-    .any(|name| lower.contains(name));
-    let has_assignment = trimmed.contains('=') || trimmed.contains(':');
-    let quoted_value = trimmed.contains('"') || trimmed.contains('\'');
-    if has_secret_name && has_assignment && quoted_value {
-        let value = trimmed
-            .split(['=', ':'])
-            .nth(1)
-            .map(str::trim)
-            .unwrap_or("");
-        let lower_value = value.to_ascii_lowercase();
-        if lower_value.contains("environ")
-            || lower_value.contains("process.env")
-            || value.contains('$')
-            || value.contains("${")
-        {
-            return None;
+    .any(|needle| normalized.contains(needle))
+}
+
+fn leading_quoted_literal(rhs: &str) -> Option<&str> {
+    let trimmed = rhs.trim_start();
+    let quote = trimmed.as_bytes().first().copied()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let rest = &trimmed[1..];
+    let mut escaped = false;
+    for (index, byte) in rest.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
         }
-        let value_length = value
-            .trim_matches(|character: char| {
-                character == '"' || character == '\'' || character == ',' || character == ';'
-            })
-            .len();
-        if value_length >= 20 {
-            return Some("credential-like assignment");
+        if byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if byte == quote {
+            return Some(&rest[..index]);
         }
     }
     None
+}
+
+fn looks_like_secret_literal(value: &str) -> bool {
+    if value.len() < 20 {
+        return false;
+    }
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if value.contains('$')
+        || value.contains("${")
+        || value.contains("{{")
+        || value.contains('<')
+        || value.contains('>')
+    {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if [
+        "environ",
+        "process.env",
+        "example",
+        "placeholder",
+        "dummy",
+        "changeme",
+        "your_",
+        "your-",
+        "replace_",
+        "replace-",
+        "test_",
+        "test-",
+        "fake_",
+        "fake-",
+        "mock_",
+        "mock-",
+        "sample_",
+        "sample-",
+        "http://",
+        "https://",
+        "mailto:",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return false;
+    }
+    let has_lower = value.bytes().any(|byte| byte.is_ascii_lowercase());
+    let has_upper = value.bytes().any(|byte| byte.is_ascii_uppercase());
+    let has_digit = value.bytes().any(|byte| byte.is_ascii_digit());
+    let alnum_classes = usize::from(has_lower) + usize::from(has_upper) + usize::from(has_digit);
+    alnum_classes >= 2
 }
 
 pub(crate) fn first_likely_secret(source: &str) -> Option<(usize, &'static str)> {
@@ -159,5 +367,36 @@ mod tests {
 
         assert!(find_likely_secrets(&files).is_empty());
         assert!(reject_likely_secrets(&files).is_ok());
+    }
+
+    #[test]
+    fn does_not_false_positive_on_types_params_empty_fields_or_ui_messages() {
+        let files = vec![file(
+            "function authenticate(apiKey: string, defaultHost = \"https://api.example.com/v1/sessions\") {}\n\
+             type SecretMode = \"oauth_client_secret_v1\" | \"hmac_signing_secret_v2\";\n\
+             const defaults = { secret: \"\", description: \"a very long descriptive field value\" };\n\
+             const passwordError = \"Password must be at least 20 characters long\";\n\
+             const apiKeyHeader = \"X-Custom-Api-Key-Auth-2026\";\n\
+             const secret = \"password_reset_token_expired\";\n\
+             // api_key = \"sk_live_AbCdEf1234567890XyZ\"\n",
+        )];
+
+        assert!(find_likely_secrets(&files).is_empty());
+        assert!(reject_likely_secrets(&files).is_ok());
+    }
+
+    #[test]
+    fn detects_real_hardcoded_secret_assignments() {
+        let files = vec![file(
+            "const api_key: string = \"sk_live_AbCdEf1234567890XyZ\";\n\
+             const config = { clientSecret: \"9f86d081884c7d659a2feaa0c55ad015\" };\n",
+        )];
+
+        let findings = find_likely_secrets(&files);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].line, 1);
+        assert_eq!(findings[0].kind, "credential-like assignment");
+        assert_eq!(findings[1].line, 2);
+        assert_eq!(findings[1].kind, "credential-like assignment");
     }
 }

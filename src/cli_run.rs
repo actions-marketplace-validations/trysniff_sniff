@@ -36,6 +36,20 @@ pub struct CliArgs {
 
     #[arg(
         long,
+        value_name = "REV",
+        help = "review only supported files changed relative to this git revision (still indexes the full repository)"
+    )]
+    pub diff: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "review only supported files matching this file or directory path (repeatable; still indexes the full repository)"
+    )]
+    pub only: Vec<String>,
+
+    #[arg(
+        long,
         global = true,
         help = "approve an unusually expensive scan without prompting"
     )]
@@ -101,6 +115,15 @@ pub async fn run(args: CliArgs) -> Result<i32, Box<dyn std::error::Error>> {
     if args.command.is_some() && args.estimate {
         return Err("--estimate cannot be combined with a subcommand".into());
     }
+    let scope = pipeline::ReviewScope {
+        diff: args.diff,
+        only: args.only,
+    };
+    if args.command.is_some() && scope.is_scoped() {
+        return Err(
+            "--diff and --only are only valid for a normal scan or `sniff --estimate`".into(),
+        );
+    }
     if args.budget_usd.is_some()
         && (args.estimate
             || matches!(
@@ -125,8 +148,17 @@ pub async fn run(args: CliArgs) -> Result<i32, Box<dyn std::error::Error>> {
         Some(CliCommand::Resume { path }) => {
             pipeline::resume(&path, args.skip_dotenv, args.yes, args.budget_usd).await
         }
-        None if args.estimate => pipeline::estimate(&args.path, args.skip_dotenv).await,
-        None => pipeline::run(&args.path, args.skip_dotenv, args.yes, args.budget_usd).await,
+        None if args.estimate => pipeline::estimate(&args.path, args.skip_dotenv, &scope).await,
+        None => {
+            pipeline::run(
+                &args.path,
+                args.skip_dotenv,
+                args.yes,
+                args.budget_usd,
+                &scope,
+            )
+            .await
+        }
     }
 }
 
@@ -239,5 +271,26 @@ mod tests {
         let error = CliArgs::try_parse_from(["sniff", "benchmark", "evaluate"])
             .expect_err("the retired tooling must not parse as a command");
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn parses_diff_and_repeatable_only_scope_flags() {
+        let args = CliArgs::try_parse_from([
+            "sniff",
+            "--estimate",
+            "--diff",
+            "main",
+            "--only",
+            "src/api.ts",
+            "--only",
+            "src/core",
+            "repo",
+        ])
+        .expect("scoped scan arguments");
+
+        assert!(args.estimate);
+        assert_eq!(args.diff.as_deref(), Some("main"));
+        assert_eq!(args.only, vec!["src/api.ts", "src/core"]);
+        assert_eq!(args.path, "repo");
     }
 }

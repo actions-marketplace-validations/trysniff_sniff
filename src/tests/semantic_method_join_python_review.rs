@@ -155,3 +155,106 @@ fn nested_body_and_defaults_keep_ambiguous_reference_ownership_until_compiler_ca
         && reference.kind == CompilerRelationshipKind::Call
         && reference.source_method.ends_with("::same:5")));
 }
+
+#[test]
+fn python_overloads_conditional_defs_and_properties_join_without_masking_normal_misses() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("compat.py");
+    let source = concat!(
+        "import sys\n",
+        "from typing import TYPE_CHECKING, overload\n",
+        "\n",
+        "@overload\n",
+        "def decode(value: str) -> str: ...\n",
+        "@overload\n",
+        "def decode(value: bytes) -> bytes: ...\n",
+        "def decode(value):\n",
+        "    return value\n",
+        "\n",
+        "if TYPE_CHECKING:\n",
+        "    def typing_only() -> None:\n",
+        "        pass\n",
+        "\n",
+        "if sys.version_info >= (3, 12):\n",
+        "    def fast_path():\n",
+        "        return 1\n",
+        "else:\n",
+        "    def fast_path():\n",
+        "        return 2\n",
+        "\n",
+        "try:\n",
+        "    from _native import native_helper\n",
+        "except ImportError:\n",
+        "    def native_helper():\n",
+        "        return 0\n",
+        "\n",
+        "class Box:\n",
+        "    @property\n",
+        "    def label(self) -> str:\n",
+        "        return 'box'\n",
+        "\n",
+        "def normal_missing():\n",
+        "    return 42\n",
+    );
+    fs::write(&path, source).unwrap();
+    let file = crate::parser::parse_file_for_review_checked(path.to_str().unwrap()).unwrap();
+
+    let mut tool = ToolInfo::new();
+    tool.name = "scip-python".into();
+    let mut metadata = Metadata::new();
+    metadata.tool_info = MessageField::some(tool);
+    metadata.text_document_encoding = EnumOrUnknown::new(TextEncoding::UTF8);
+    let mut document = Document::new();
+    document.relative_path = "compat.py".into();
+    document.language = "python".into();
+    document.position_encoding =
+        EnumOrUnknown::new(PositionEncoding::UTF8CodeUnitOffsetFromLineStart);
+
+    // Emit SCIP definitions only for the concrete `decode` (line 8), the active `fast_path` (line 16),
+    // and `@property label` with Kind::Property (line 30). Omit `@overload` stubs, `TYPE_CHECKING`,
+    // the alternate `fast_path` branch, the `except ImportError` fallback, and `normal_missing`.
+    for (name, line_1based, kind, identity) in [
+        ("decode", 8usize, Kind::Function, "decode()."),
+        ("fast_path", 16usize, Kind::Function, "fast_path()."),
+        ("label", 30usize, Kind::Property, "Box#label."),
+    ] {
+        let id = format!("scip-python python demo 1 compat/{identity}");
+        let mut symbol = SymbolInformation::new();
+        symbol.symbol = id.clone();
+        symbol.display_name = name.into();
+        symbol.kind = EnumOrUnknown::new(kind);
+        document.symbols.push(symbol);
+        let line_text = source.lines().nth(line_1based - 1).unwrap();
+        let character = line_text.find(name).unwrap() as i32;
+        document.occurrences.push(occurrence(
+            &id,
+            line_1based as i32 - 1,
+            character,
+            name.len() as i32,
+            1,
+        ));
+    }
+    let mut input = Index::new();
+    input.metadata = MessageField::some(metadata);
+    input.documents.push(document);
+    let index = crate::semantic_index_scip::ingest_scip_bytes(
+        root.path(),
+        &input.write_to_bytes().unwrap(),
+    )
+    .unwrap();
+
+    let join = join_methods(root.path(), std::slice::from_ref(&file), &index).unwrap();
+    // 3 resolved (`decode` impl, active `fast_path`, `@property label`),
+    // 5 compiler-excluded (2 `@overload` stubs, `typing_only`, alt `fast_path`, `native_helper`),
+    // 1 unresolved (`normal_missing` MUST still fail strict completeness!).
+    assert_eq!(join.resolved_count(), 3);
+    assert_eq!(join.compiler_excluded_count(), 5);
+    assert_eq!(join.unresolved_count(), 1);
+    let err = join.require_complete().unwrap_err();
+    assert!(err.contains("normal_missing"), "{err}");
+    assert!(!err.contains("decode"), "{err}");
+    assert!(!err.contains("typing_only"), "{err}");
+    assert!(!err.contains("fast_path"), "{err}");
+    assert!(!err.contains("native_helper"), "{err}");
+    assert!(!err.contains("label"), "{err}");
+}

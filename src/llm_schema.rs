@@ -17,12 +17,12 @@ pub(super) fn schema_description(schema: ResponseSchema) -> String {
         }
         ResponseSchema::SemanticMethodReview => {
             format!(
-                "Required fields: tier (string), pattern (string), intent (string), reason (string), necessity_check (string), contract_status (string), contract_impact (string), dependency_impact (string), simplification (string), change_scope (string), behavior_status (string), missing_evidence (array of strings), evidence (array of objects with start_line (number), end_line (number), quote (string)). Allowed tiers are slop, kinda_slop, clean, unresolved. Allowed finding patterns are {SLOP_PATTERN_PROMPT_LIST}; use none for clean or unresolved. Tier is the sole verdict field. change_scope must be none for clean/unresolved and local, signature, or whole_method for slop/kinda_slop. Slop and kinda_slop must prove contract_status=unnecessary, behavior_status=preserved, unchanged contract impact, absent dependency impact, and provide a concrete simplification plus evidence. Unresolved must list missing_evidence."
+                "Required fields: tier (string: slop, kinda_slop, clean, or unresolved) and reason (string). For clean: tier and reason suffice. For unresolved: also include non-empty missing_evidence (array of strings). For slop or kinda_slop: also include pattern (one of {SLOP_PATTERN_PROMPT_LIST}), simplification (string), change_scope (local, signature, or whole_method), and evidence (non-empty array of {{start_line, end_line, quote}})."
             )
         }
         ResponseSchema::SemanticMethodBatchReview => {
             format!(
-                "Required root field: reviews (array). Every review requires method_key (string), tier, pattern, intent, reason, necessity_check, contract_status, contract_impact, dependency_impact, simplification, change_scope, behavior_status, missing_evidence, and semantic evidence. Allowed finding patterns are {SLOP_PATTERN_PROMPT_LIST}; use none for clean or unresolved. Return exactly one independent review for every requested method key."
+                "Required root field: reviews (array). Return exactly one independent review for every requested method_key. For clean: method_key, tier=`clean`, reason. For unresolved: method_key, tier=`unresolved`, reason, missing_evidence. For slop or kinda_slop: method_key, tier, pattern (one of {SLOP_PATTERN_PROMPT_LIST}), reason, simplification, change_scope (local, signature, or whole_method), and exact source evidence."
             )
         }
         ResponseSchema::ScopedTierReview => {
@@ -163,23 +163,36 @@ pub(super) fn validate_schema(
         wrong_type: &mut Vec<String>,
     ) {
         check_string(obj, "tier", missing, wrong_type);
-        check_string(obj, "pattern", missing, wrong_type);
-        if let Some(pattern) = obj.get("pattern").and_then(serde_json::Value::as_str)
-            && SlopPattern::parse(pattern).is_none()
-        {
-            wrong_type.push("pattern (unknown value)".to_string());
-        }
-        check_string(obj, "intent", missing, wrong_type);
         check_string(obj, "reason", missing, wrong_type);
-        check_string(obj, "necessity_check", missing, wrong_type);
-        check_string(obj, "contract_status", missing, wrong_type);
-        check_string(obj, "contract_impact", missing, wrong_type);
-        check_string(obj, "dependency_impact", missing, wrong_type);
-        check_string(obj, "simplification", missing, wrong_type);
-        check_string(obj, "change_scope", missing, wrong_type);
-        check_string(obj, "behavior_status", missing, wrong_type);
-        check_string_array(obj, "missing_evidence", missing, wrong_type);
-        check_semantic_evidence(obj, missing, wrong_type);
+        if let Some(pattern) = obj.get("pattern") {
+            match pattern.as_str() {
+                Some(pattern) if SlopPattern::parse(pattern).is_some() => {}
+                Some(_) => wrong_type.push("pattern (unknown value)".to_string()),
+                None => wrong_type.push("pattern".to_string()),
+            }
+        }
+        for optional_string in [
+            "intent",
+            "necessity_check",
+            "contract_status",
+            "contract_impact",
+            "dependency_impact",
+            "simplification",
+            "change_scope",
+            "behavior_status",
+        ] {
+            if let Some(value) = obj.get(optional_string)
+                && !value.is_string()
+            {
+                wrong_type.push(optional_string.to_string());
+            }
+        }
+        if obj.contains_key("missing_evidence") {
+            check_string_array(obj, "missing_evidence", missing, wrong_type);
+        }
+        if obj.contains_key("evidence") {
+            check_semantic_evidence(obj, missing, wrong_type);
+        }
     }
 
     fn check_review_array_envelope(
@@ -252,7 +265,9 @@ pub(super) fn validate_schema(
             check_decision_array_envelope(obj, &mut missing, &mut wrong_type);
         }
         ResponseSchema::CaseProof => match obj.get("proofs") {
-            Some(value) if value.is_array() => {}
+            Some(proofs) if proofs.is_array() => {
+                crate::slop_cases::parse_case_proof_rows(value)?;
+            }
             Some(_) => wrong_type.push("proofs".to_string()),
             None => missing.push("proofs".to_string()),
         },

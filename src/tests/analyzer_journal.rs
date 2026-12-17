@@ -554,3 +554,52 @@ fn usage_events_count_cost_without_counting_as_completed_units() {
     assert!((store.spent_usd() - summary.estimated_cost_usd).abs() < f64::EPSILON);
     store.remove().unwrap();
 }
+
+#[test]
+fn summary_deduplicates_superseded_method_unit_ids_across_semantic_index_hashes() {
+    let path = temp_journal_path();
+    let context =
+        "review_contract=semantic-method-v30\nmodel=test\nendpoint=https://example.invalid";
+    let mut first = JournalStore::load_for_scan(
+        &path,
+        "run-same",
+        JournalStage::Method,
+        "semantic-hash-1",
+        context,
+        1,
+    )
+    .unwrap();
+    first
+        .record(
+            "unit-old".to_string(),
+            sha256_text("source-a"),
+            completion(FindingTier::Clean, 10, 2),
+        )
+        .unwrap();
+
+    let mut resumed = JournalStore::load_for_scan(
+        &path,
+        "run-same",
+        JournalStage::Method,
+        "semantic-hash-2",
+        context,
+        1,
+    )
+    .unwrap();
+    resumed
+        .record(
+            "unit-new".to_string(),
+            sha256_text("source-a"),
+            completion(FindingTier::KindaSlop, 12, 3),
+        )
+        .unwrap();
+
+    let summary = summarize(&path).unwrap();
+    assert_eq!(summary.expected_units, 1);
+    assert_eq!(summary.completed_units, 1);
+    assert_eq!(summary.kinda_slop, 1);
+    assert_eq!(summary.slop, 0);
+    assert_eq!(summary.input_tokens, 22);
+    assert_eq!(summary.output_tokens, 5);
+    resumed.remove().unwrap();
+}

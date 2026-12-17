@@ -50,7 +50,7 @@ After installation, this setup takes about a minute:
 # In the repository you want to inspect, create .env with the three values below.
 SNIFF_API_KEY=your-deepseek-key
 SNIFF_ENDPOINT=https://api.deepseek.com
-SNIFF_MODEL=deepseek-v4-flash
+SNIFF_MODEL=deepseek-flash
 
 # Validate configuration and source discovery without contacting the model.
 sniff doctor
@@ -63,6 +63,10 @@ sniff status
 
 # Start the exhaustive review. Expensive scans ask for confirmation first.
 sniff
+
+# Review only files changed relative to a git ref (or specific paths) while keeping full-repository indexing.
+sniff --diff main
+sniff --only src/api.ts --only src/core
 
 # Continue an interrupted scan without repeating completed reviews.
 sniff resume
@@ -102,26 +106,28 @@ cap.
 
 ## What A Finding Looks Like
 
-This finding came from a completed scan, not a hand-written demo:
+This example follows Sniff's Markdown report structure, grounded in a real Bumpkin finding:
 
-```text
-[Slop][ai] duplicated decision paths
+```markdown
+### `src/bumpkin/analysis/finding_python_parameter_compat.py` :: `is_breaking_optional_transition`
 
-The condition appears to distinguish an optional-to-required transition, but
-both paths return True. The branch communicates a distinction that does not
-exist and makes the method harder to trust.
-
-Exact evidence:
+- **Verdict:** `Slop`
+- **Pattern:** `duplicated_semantics`
+- **Verification:** Verified edit (`P1 compiler validated`)
+- **Proof level:** `P1 compiler validated`
+- **Lines:** `42-45`
+- **Mechanism:** The condition appears to distinguish an optional-to-required transition, but both paths return `True`.
+- **Counterfactual:** Return `True` directly.
+- **Exact evidence:**
+  - lines `42-45`:
+    ```text
     if is_optional_param(old_token) and not is_optional_param(new_token):
         return True
     return True
-
-Behavior-preserving simplification:
-    return True
+    ```
 ```
 
-The evidence is exact, the friction is named, and the proposed simplification
-does not change the callable contract, return behavior, or side effects.
+Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
 
 The preview combines output from the offline fixture smoke test with the real
 Bumpkin finding above.
@@ -176,13 +182,16 @@ availability can change, so verify the linked provider page before a large run.
 
 ### DeepSeek
 
+Checked 2026-12-15. This endpoint uses Chat Completions with thinking disabled
+by Sniff. The rates below are peak estimates; DeepSeek charges half off peak.
+
 ```dotenv
 SNIFF_API_KEY=your-deepseek-key
 SNIFF_ENDPOINT=https://api.deepseek.com
-SNIFF_MODEL=deepseek-v4-flash
-SNIFF_INPUT_COST_PER_MILLION=0.14
-SNIFF_CACHED_INPUT_COST_PER_MILLION=0.0028
-SNIFF_OUTPUT_COST_PER_MILLION=0.28
+SNIFF_MODEL=deepseek-flash
+SNIFF_INPUT_COST_PER_MILLION=0.30
+SNIFF_CACHED_INPUT_COST_PER_MILLION=0.006
+SNIFF_OUTPUT_COST_PER_MILLION=1.20
 ```
 
 [DeepSeek models and current pricing](https://api-docs.deepseek.com/quick_start/pricing/)
@@ -250,9 +259,13 @@ The command labels that request as paid before sending it.
 
 ```console
 sniff [PATH]
+sniff --diff <REV> [PATH]
+sniff --only <PATH> [PATH]
 sniff --skip-dotenv [PATH]
 sniff --yes [PATH]
 ```
+
+`--diff <REV>` and repeatable `--only <PATH>` scope the LLM review (and `sniff --estimate`) to changed or selected files while still running full-repository compiler indexing so callers, exports, and returned callable surfaces remain accurate. Scoped runs use an isolated journal file so they do not overwrite a full-repository `.sniff-journal.jsonl`.
 
 ### Optional behavioral proof
 
@@ -267,11 +280,13 @@ test_command = ["python", "-m", "pytest", "tests"]
 differential_command = ["python", "scripts", "behavior_probe.py"]
 ```
 
-The original and edited snapshots run through an isolated worker. Missing
-commands, failing baselines, output differences, or unavailable platform
-isolation remain unresolved; Sniff never falls back to executing repository
-code on the host. Windows requires a hardened runner configured through
-`SNIFF_SANDBOX_RUNNER`.
+The original and edited snapshots run through an isolated worker. On Windows,
+Sniff isolates pinned indexers and proof commands natively using AppContainer
+and Job Objects (with `SNIFF_SANDBOX_RUNNER` available as an optional custom
+runner override). Missing commands, failing baselines, output differences, or
+unavailable platform isolation downgrade the finding's proof status to
+**Advisory — manual verification needed** rather than executing repository code
+unsandboxed on the host.
 
 Every eligible method is reviewed. Supported source languages are Rust, Python,
 JavaScript, TypeScript, Go, and Kotlin/JVM. Android/KMP Gradle projects are
@@ -304,11 +319,14 @@ Tune these with `SNIFF_LLM_MAX_ATTEMPTS`, `SNIFF_LLM_RETRY_BUDGET_SECS`, and
 
 ## Reliability Contract
 
-Static analysis supplies repository evidence and graph context. The LLM reviews
-every eligible method and returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
-A reported finding must include exact source evidence, a recognized slop-shaped
-reason, contract impact, dependency proof, and a behavior-preserving
-simplification.
+Static analysis and pinned compiler indexers supply repository evidence and
+graph context. Each eligible method goes through a balanced primary review pass,
+with a focused verification pass run on flagged candidates (clean methods finish
+in one pass). Cross-method synthesis is opt-in via `SNIFF_ENABLE_SYNTHESIS=1`.
+Each method returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
+A reported finding includes exact source evidence, a recognized slop pattern,
+and a concrete behavior-preserving simplification, along with an explicit
+verification status (`Verified edit` or `Advisory — manual verification needed`).
 
 Parsing, configuration, transport, response validation, incomplete coverage,
 and report-writing failures are fatal. Sniff never emits a partial report as a
@@ -317,7 +335,7 @@ for safe resume; changed source, semantic context, or review contracts invalidat
 stale entries.
 
 A completed machine record is emitted only after exhaustive method and compiler
-coverage and all required synthesis, adjudication, and proof units finish. Cache
+coverage and all enabled synthesis, adjudication, and proof units finish. Cache
 reuse is recorded explicitly.
 
 Per-file semantic artifacts are cached separately under the operating system's

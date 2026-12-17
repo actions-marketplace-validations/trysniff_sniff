@@ -78,7 +78,7 @@ async fn discover_at(
     })?;
     let sidecar = root
         .join(INDEXER_TEMP_DIR)
-        .join("typescript-project-model.js");
+        .join("typescript-project-model.cjs");
     let input_path = root
         .join(INDEXER_TEMP_DIR)
         .join("typescript-project-model-input.json");

@@ -8,15 +8,12 @@ use std::sync::Arc;
 
 use super::dossier::StaleDiscardSignatureProof;
 use super::method_review::{
-    compact_method_context, enforce_boundary_requirements, enforce_dead_code_proof,
-    enforce_exported_change_scope, missing_evidence_needs_history,
-    private_unused_requires_signature_change, proven_private_unused_review,
-    refine_private_unused_if_needed, refine_scoped_construct_if_needed,
-    render_packet_reference_context, requires_ai_adjudication,
+    clean_prompt_dossier, compact_method_context, enforce_boundary_requirements,
+    enforce_dead_code_proof, enforce_exported_change_scope, missing_evidence_needs_history,
+    refine_scoped_construct_if_needed, render_packet_reference_context, requires_verification_pass,
 };
 use super::verdicts::{
-    IntentMethodReview, SemanticMethodReview, build_semantic_method_verdict,
-    parse_adversarial_method_review, parse_intent_method_review, parse_semantic_method_review,
+    SemanticMethodReview, build_semantic_method_verdict, parse_semantic_method_review,
 };
 use super::{Analyzer, ReviewProgress, ReviewProgressCallback, analyzer_prompts};
 
@@ -53,13 +50,17 @@ fn persist_usage(callback: Option<&BatchUsageCallback>, usage: BatchUsage) -> Re
 #[derive(Debug, Clone)]
 pub(super) struct BatchMethodReview {
     pub(super) method: MethodRecord,
+    #[allow(dead_code)]
     pub(super) static_signals: Vec<String>,
     pub(super) full_file: Arc<str>,
     pub(super) file_context: String,
     pub(super) project_root: Box<PathBuf>,
     pub(super) callee_context: Vec<Reference>,
     pub(super) boundary_requirements: Vec<String>,
+    pub(super) has_repository_external_visibility: bool,
     pub(super) repository_private_unused_candidate: bool,
+    pub(super) compiler_returned_surface: bool,
+    pub(super) compare_forwarding: bool,
     pub(super) stale_discard_signature_proof: Option<Box<StaleDiscardSignatureProof>>,
 }
 
@@ -79,39 +80,16 @@ fn expected_method_keys(count: usize) -> String {
         .join(", ")
 }
 
-fn intent_batch_output_contract(count: usize) -> String {
-    format!(
-        "Output contract (strict): return one JSON object with a `reviews` array of exactly {count} objects. Expected method_key values, in order: [{}]. Every object must contain exactly these semantic fields: method_key, intent, contract_status, necessity_check, and missing_evidence. `contract_status` must be exactly one of `required`, `unnecessary`, or `unknown`; do not use synonyms such as `necessary`. `missing_evidence` must be an array of strings. Do not include a tier in this pass. Keep intent and necessity_check to one precise sentence of at most 24 words each; each missing-evidence item must be at most 10 words. Do not restate source code.",
-        expected_method_keys(count)
-    )
-}
-
-fn semantic_batch_output_contract(count: usize) -> String {
-    format!(
-        "Output contract (strict): return one JSON object with a `reviews` array of exactly {count} objects. Expected method_key values, in order: [{}]. Every object must contain all of: method_key, tier, pattern, intent, reason, necessity_check, contract_status, contract_impact, dependency_impact, simplification, change_scope, behavior_status, missing_evidence, evidence.\n\
-`tier` must be exactly `slop`, `kinda_slop`, `clean`, or `unresolved`.\n\
-`pattern` must be exactly one of Sniff's typed patterns: {}, or `none`. Use `residual_machinery` for whole-method deletion only when backed by the supplied closed-world private-unused proof. Use `other` only for an exact evidenced mechanism that fits no named pattern.\n\
-`contract_status` must be exactly `required`, `unnecessary`, or `unknown`; never use `necessary`.\n\
-`behavior_status` must be exactly `preserved` or `unknown`.\n\
-`change_scope` must be exactly `none`, `local`, `signature`, or `whole_method`.\n\
-For Clean: tier=`clean`, pattern=`none`, contract_status=`required`, behavior_status=`preserved`, missing_evidence=[], evidence=[], simplification=`none`, change_scope=`none`.\n\
-For Unresolved: tier=`unresolved`, pattern=`none`, contract_status=`unknown`, behavior_status=`unknown`, include a non-empty reason and missing_evidence, evidence may be empty, simplification=`none`, change_scope=`none`.\n\
-For Slop or Kinda Slop: contract_status=`unnecessary`, behavior_status=`preserved`, missing_evidence=[], and include a precise simplification plus one or more evidence objects. Use change_scope=`local` for internal statement changes, `signature` for callable-contract changes, and `whole_method` only for deletion. Scope these fields to the exact cited machinery. If that local machinery is proven unnecessary, a separate uncertain construct does not veto the narrow finding and must remain unchanged. Never call deletion of an exported/public method behavior-preserving when external consumers are not resolvable.\n\
-Every evidence object must contain start_line, end_line, and quote; quote must be an exact substring of only that method's unprefixed source. Tier is the sole verdict field. Before responding, verify that the array has exactly {count} entries and every expected key appears once.\n\
-Every prose field must be one precise sentence of at most 28 words. Do not repeat the same proof across reason, necessity_check, contract_impact, and dependency_impact; each field must contribute only its named fact. Keep simplification imperative and concise.",
-        expected_method_keys(count),
-        crate::product_contract::SLOP_PATTERN_PROMPT_LIST,
-    )
-}
-
-fn adversarial_batch_output_contract(count: usize) -> String {
+fn primary_batch_output_contract(count: usize) -> String {
     format!(
         "Output contract (strict): return one JSON object with a `reviews` array of exactly {count} objects. Expected method_key values, in order: [{}].\n\
-For Clean, return only method_key, tier=`clean`, and one concise reason. The intent record already carries the contract investigation; do not repeat it.\n\
-For Unresolved, return only method_key, tier=`unresolved`, one concise reason, and a non-empty missing_evidence array naming the exact unavailable evidence.\n\
-For Slop or Kinda Slop, return every field: method_key, tier, pattern, intent, reason, necessity_check, contract_status, contract_impact, dependency_impact, simplification, change_scope, behavior_status, missing_evidence, and evidence. Findings still require contract_status=`unnecessary`, behavior_status=`preserved`, missing_evidence=[], a precise simplification, and exact source evidence.\n\
-Before responding, verify that every expected key appears exactly once. Do not add proof fields to Clean merely to restate the intent record.",
-        expected_method_keys(count)
+Allowed finding patterns: {}.\n\
+For Clean: return method_key, tier=`clean`, and one concise reason.\n\
+For Unresolved: return method_key, tier=`unresolved`, one concise reason, and a non-empty missing_evidence array naming only the exact unavailable evidence.\n\
+For Slop or Kinda Slop: return method_key, tier (`slop` or `kinda_slop`), pattern, reason, simplification (concrete behavior-preserving replacement), change_scope (`local`, `signature`, or `whole_method`), and evidence (non-empty array of {{start_line, end_line, quote}} copied verbatim from that method's unprefixed source).\n\
+Scope fields to the exact cited machinery. Never call deletion of an exported/public method behavior-preserving when external consumers cannot be resolved. Verify that the array has exactly {count} entries and every expected key appears once.",
+        expected_method_keys(count),
+        crate::product_contract::SLOP_PATTERN_PROMPT_LIST,
     )
 }
 
@@ -146,11 +124,7 @@ fn shared_file_block(items: &[BatchMethodReview]) -> Result<String, String> {
 }
 
 fn stable_method_context(context: &str) -> String {
-    compact_method_context(context)
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("git history:"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    clean_prompt_dossier(compact_method_context(context), true)
 }
 
 fn complete_method_context(item: &BatchMethodReview) -> String {
@@ -212,13 +186,12 @@ fn render_batch_evidence_packet(
         .enumerate()
         .map(|(index, item)| {
             format!(
-                "METHOD KEY: m{index}\n{}\nEvidence line range: {} through {}\nMethod: {} ({} LOC)\nThe complete method source is included exactly once in the matching authoritative file above at this evidence line range. Line-number prefixes are navigation only and must not appear in evidence quotes.\nStatic signals:\n{}\n\nTyped repository dossier:\n---\n{}\n---\n\nCalled {} times:\n{}\n\nResolved callees:\n{}",
+                "METHOD KEY: m{index}\n{}\nEvidence line range: {} through {}\nMethod: {} ({} LOC)\nThe complete method source is included exactly once in the matching authoritative file above at this evidence line range. Line-number prefixes are navigation only and must not appear in evidence quotes.\n\nTyped repository dossier:\n---\n{}\n---\n\nCalled {} times:\n{}\n\nResolved callees:\n{}",
                 method_identity_block(item),
                 item.method.start_line,
                 item.method.end_line,
                 item.method.name,
                 item.method.loc,
-                super::support::format_static_signals(&item.static_signals),
                 stable_method_context(&item.file_context),
                 item.method.real_ref_count,
                 render_packet_reference_context(&item.method.references, &authoritative_files),
@@ -232,61 +205,60 @@ fn render_batch_evidence_packet(
     ))
 }
 
-fn render_intent_batch_prompt(items: &[BatchMethodReview]) -> Result<String, String> {
-    let packet = render_batch_evidence_packet(items, true)?;
-    let history = supplemental_history_evidence(items);
-
-    Ok(format!(
-        "{}\n\n{packet}{history}\n\nINTENT INVESTIGATION PASS\nReconstruct every keyed method's apparent purpose, exposed contract, dependencies, and data or state transformation before any slop judgment. Do not assign Slop, Kinda Slop, Clean, or Unresolved in this pass. Record what the dossier establishes about necessity and list missing evidence only for a concrete suspicious construct that cannot yet be evaluated. Do not compare methods, share a verdict, or let one method's evidence satisfy another.\n\n{}",
-        analyzer_prompts::batch_shared_semantic_policy(),
-        intent_batch_output_contract(items.len())
-    ))
-}
-
-fn render_adversarial_batch_prompt(
-    items: &[BatchMethodReview],
-    intents: &[IntentMethodReview],
-) -> Result<String, String> {
-    let packet = render_batch_evidence_packet(items, true)?;
-    let history = supplemental_history_evidence(items);
-    let intent_records = intents
+fn forwarding_comparison(items: &[BatchMethodReview], record_instruction: &str) -> String {
+    let keys = items
         .iter()
         .enumerate()
-        .map(|(index, intent)| {
-            let intent = serde_json::to_string_pretty(intent).unwrap_or_else(|_| "{}".to_string());
-            format!("INTENT RECORD m{index}:\n{intent}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        .filter(|(_, item)| item.compare_forwarding)
+        .map(|(index, _)| format!("m{index}"))
+        .collect::<Vec<_>>();
+    if keys.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nTYPESCRIPT FORWARDING COMPARISON (only {}): Compare keeping this wrapper with removing just this hop and calling its exact callee at each affected caller. Identify what becomes simpler at those sites and what meaningful intent or contract would be lost. A descriptive name and existing callers do not by themselves justify a separate hop; behavior-neutral removability alone does not make it worth removing. Check callee binding at every rewritten caller, argument evaluation, return behavior, inferred types and generic specialization, public or returned callable surfaces, and actual callback or test seams. Keep useful adapters and preserve outer entry points; never infer safe deletion from a hop or caller count alone. If recommending removal, name the replacement target and coordinated caller changes, not deletion alone. {record_instruction}",
+        keys.join(", ")
+    )
+}
+
+fn render_primary_batch_prompt(items: &[BatchMethodReview]) -> Result<String, String> {
+    let packet = render_batch_evidence_packet(items, true)?;
+    let history = supplemental_history_evidence(items);
+    let forwarding = forwarding_comparison(
+        items,
+        "Explain the deciding difference in reason; put a supported coordinated simplification in simplification or name the concrete evidence gap if unresolved.",
+    );
 
     Ok(format!(
-        "{}\n\n{packet}{history}\n\nADVERSARIAL SEMANTIC PASS\nChallenge each intent record independently and actively test whether the matching method contains hidden intent, duplicated decision paths, ceremonial logic, speculative defense, needless indirection, difficult state transitions, semantic mismatch, or unnecessary complication. Try to disprove a finding before keeping it. Investigate every listed gap against the matching file and dossier. Do not transfer evidence, intent, or verdicts between methods or files. If the only concern is a possible bug rather than behavior-neutral conceptual machinery, return Clean.\n\nINTENT RECORDS TO CHALLENGE\n{intent_records}\n\n{}",
+        "{}\n\n{packet}{history}\n\nPRIMARY SEMANTIC REVIEW PASS\nAnalyze every keyed method independently: reconstruct its intent, callers, callees, and contract, then decide whether it is `clean`, `slop`, `kinda_slop`, or `unresolved`. Do not compare methods, share a verdict, or let one method's evidence satisfy another. If the only concern is a possible bug rather than behavior-neutral conceptual machinery, return Clean.{forwarding}\n\n{}",
         analyzer_prompts::batch_shared_semantic_policy(),
-        adversarial_batch_output_contract(items.len())
+        primary_batch_output_contract(items.len())
     ))
 }
 
-fn render_adjudication_batch_prompt(
+fn render_verification_batch_prompt(
     items: &[BatchMethodReview],
-    intents: &[IntentMethodReview],
-    challenges: &[SemanticMethodReview],
+    candidates: &[SemanticMethodReview],
 ) -> Result<String, String> {
     if items.is_empty() {
         return Err("method review batch is empty".to_string());
     }
-    if intents.len() != items.len() || challenges.len() != items.len() {
-        return Err("adjudication batch is missing keyed review records".to_string());
+    if candidates.len() != items.len() {
+        return Err("verification batch is missing keyed candidate records".to_string());
     }
     let packet = render_batch_evidence_packet(items, true)?;
     let history = supplemental_history_evidence(items);
+    let forwarding = forwarding_comparison(
+        items,
+        "Verify the concrete caller simplification independently; confirm it when behavior and contracts hold, or downgrade to Clean if a real contract or behavior difference exists.",
+    );
     let records = items
         .iter()
-        .zip(intents)
-        .zip(challenges)
+        .zip(candidates)
         .enumerate()
-        .map(|(index, ((item, intent), challenge))| {
+        .map(|(index, (item, candidate))| {
             let boundaries = if item.boundary_requirements.is_empty() {
-                "none established".to_string()
+                "none".to_string()
             } else {
                 item.boundary_requirements
                     .iter()
@@ -294,20 +266,19 @@ fn render_adjudication_batch_prompt(
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            let intent = serde_json::to_string(intent).unwrap_or_else(|_| "{}".to_string());
-            let challenge =
-                serde_json::to_string(challenge).unwrap_or_else(|_| "{}".to_string());
+            let candidate =
+                serde_json::to_string(candidate).unwrap_or_else(|_| "{}".to_string());
             format!(
-                "ADJUDICATION KEY: m{index}\nDeterministic boundary requirements:\n{boundaries}\n\nIntent record:\n{intent}\n\nAdversarial challenge:\n{challenge}"
+                "VERIFICATION KEY: m{index}\nDeterministic boundary requirements:\n{boundaries}\n\nPrimary review candidate:\n{candidate}"
             )
         })
         .collect::<Vec<_>>()
         .join("\n\n================ METHOD ================\n\n");
 
     Ok(format!(
-        "{}\n\n{packet}{history}\n\nFINAL ADJUDICATION PASS\nReconstruct each disputed method's actual intent yourself, then decide between its intent investigation and adversarial challenge. Reviewer majority and static metrics are not evidence. Keep a finding only when exact source and contract evidence prove behavior-neutral removable machinery. Respect every deterministic boundary requirement. Scope the verdict to the exact cited construct; a proven local simplification may remain reportable while a separate uncertain construct stays unchanged. Do not transfer evidence, intent, or verdicts between methods.\n\nADJUDICATION RECORDS\n{records}\n\n{}",
+        "{}\n\n{packet}{history}\n\nVERIFICATION PASS\nVerify each candidate finding fairly against its exact source, callers, callees, and repository dossier. Confirm `slop` or `kinda_slop` when the unnecessary machinery and behavior-preserving simplification hold; downgrade to `clean` when a real contract, callback, returned surface, or behavioral distinction justifies the code; or return `unresolved` naming only the exact missing evidence. Respect every deterministic boundary requirement. Do not transfer evidence, intent, or verdicts between methods.{forwarding}\n\nCANDIDATE FINDINGS TO VERIFY\n{records}\n\n{}",
         analyzer_prompts::batch_shared_semantic_policy(),
-        semantic_batch_output_contract(items.len())
+        primary_batch_output_contract(items.len())
     ))
 }
 
@@ -377,116 +348,6 @@ fn indexed_reviews(
     Ok((ordered, errors))
 }
 
-async fn call_intent_batch(
-    analyzer: &Analyzer,
-    items: &[BatchMethodReview],
-    on_progress: Option<&ReviewProgressCallback>,
-    on_usage: Option<&BatchUsageCallback>,
-) -> Result<(Vec<IntentMethodReview>, usize, usize), String> {
-    let mut input_tokens = 0;
-    let mut output_tokens = 0;
-    let mut repair = String::new();
-    let mut completed = vec![None; items.len()];
-    for attempt in 0..=3 {
-        let pending = completed
-            .iter()
-            .enumerate()
-            .filter_map(|(index, review)| review.is_none().then_some(index))
-            .collect::<Vec<_>>();
-        if pending.is_empty() {
-            return Ok((
-                completed
-                    .into_iter()
-                    .map(|review| review.expect("all intent reviews should be complete"))
-                    .collect(),
-                input_tokens,
-                output_tokens,
-            ));
-        }
-        if attempt > 0
-            && let Some(callback) = on_progress
-        {
-            callback(ReviewProgress::RetryingEvidence {
-                label: format!(
-                    "intent validation {attempt} for {} method(s)",
-                    pending.len()
-                ),
-            });
-        }
-        let pending_items = pending
-            .iter()
-            .map(|index| items[*index].clone())
-            .collect::<Vec<_>>();
-        let prompt = render_intent_batch_prompt(&pending_items)?;
-        let request = if repair.is_empty() {
-            prompt
-        } else {
-            format!(
-                "{prompt}\n\nOnly the methods in this reduced repair batch remain invalid. The previous validation errors were: {repair}. Return one corrected intent review for every supplied method_key."
-            )
-        };
-        let (attempt, tracked) = crate::llm::LLMClient::track_usage(
-            analyzer
-                .llm_client
-                .call_single(&request, ResponseSchema::MethodIntentBatchReview),
-        )
-        .await;
-        let (result, retry_input, retry_output) = match attempt {
-            Ok(response) => response,
-            Err(error) => {
-                persist_usage(on_usage, observed_usage(0, 0, tracked))?;
-                return Err(error);
-            }
-        };
-        let usage = observed_usage(retry_input, retry_output, tracked);
-        persist_usage(on_usage, usage)?;
-        input_tokens += usage.in_tok;
-        output_tokens += usage.out_tok;
-        let Some(result) = result else {
-            repair = "batch intent pass returned no response".to_string();
-            continue;
-        };
-        let (reviews, mut errors) = match indexed_reviews(&result, pending.len()) {
-            Ok(reviews) => reviews,
-            Err(error) => {
-                repair = error;
-                continue;
-            }
-        };
-        for (local_index, review) in reviews.into_iter().enumerate() {
-            let Some(review) = review else {
-                continue;
-            };
-            match parse_intent_method_review(&review) {
-                Ok(review) => completed[pending[local_index]] = Some(review),
-                Err(error) => errors.push(format!("m{local_index}: {error}")),
-            }
-        }
-        repair = errors.join("; ");
-    }
-    for review in &mut completed {
-        if review.is_none() {
-            *review = Some(IntentMethodReview {
-                intent: "The intent pass could not be validated.".to_string(),
-                contract_status: "unknown".to_string(),
-                necessity_check: "No contract conclusion is trusted from the invalid response."
-                    .to_string(),
-                missing_evidence: vec![format!(
-                    "AI intent review could not be validated after targeted repair: {repair}"
-                )],
-            });
-        }
-    }
-    Ok((
-        completed
-            .into_iter()
-            .map(|review| review.expect("invalid intent reviews should be explicit"))
-            .collect(),
-        input_tokens,
-        output_tokens,
-    ))
-}
-
 fn invalid_semantic_review(label: &str, repair: &str) -> SemanticMethodReview {
     SemanticMethodReview {
         tier: crate::types::FindingTier::Unresolved,
@@ -511,7 +372,6 @@ fn invalid_semantic_review(label: &str, repair: &str) -> SemanticMethodReview {
 async fn call_semantic_batch<Render>(
     analyzer: &Analyzer,
     items: &[BatchMethodReview],
-    adversarial_intents: Option<&[IntentMethodReview]>,
     label: &str,
     on_progress: Option<&ReviewProgressCallback>,
     on_usage: Option<&BatchUsageCallback>,
@@ -592,22 +452,12 @@ where
             };
             let original_index = pending[local_index];
             let item = &items[original_index];
-            let parsed = if let Some(intents) = adversarial_intents {
-                parse_adversarial_method_review(
-                    &review,
-                    &intents[original_index],
-                    &item.method.source,
-                    item.method.start_line,
-                    item.method.end_line,
-                )
-            } else {
-                parse_semantic_method_review(
-                    &review,
-                    &item.method.source,
-                    item.method.start_line,
-                    item.method.end_line,
-                )
-            };
+            let parsed = parse_semantic_method_review(
+                &review,
+                &item.method.source,
+                item.method.start_line,
+                item.method.end_line,
+            );
             match parsed {
                 Ok(review) => completed[original_index] = Some(review),
                 Err(error) => {
@@ -646,30 +496,11 @@ pub(super) async fn analyze_method_review_batch(
         return Err("method review batch is empty".to_string());
     }
 
-    let (intents, mut input_tokens, mut output_tokens) =
-        call_intent_batch(analyzer, items, on_progress, on_usage).await?;
-
     let mut effective_items = items.to_vec();
-    let mut history_expanded = vec![false; items.len()];
-    for (index, (item, intent)) in effective_items.iter_mut().zip(&intents).enumerate() {
-        if missing_evidence_needs_history(&intent.missing_evidence)
-            && let Some(expanded) = super::dossier::expand_git_history_evidence(
-                &item.file_context,
-                &item.project_root,
-                &item.method.file_path,
-                &item.method.name,
-            )
-        {
-            item.file_context = expanded;
-            history_expanded[index] = true;
-        }
-    }
-
-    let (mut challenges, adversarial_input, adversarial_output) = call_semantic_batch(
+    let (mut primary_reviews, mut input_tokens, mut output_tokens) = call_semantic_batch(
         analyzer,
         &effective_items,
-        Some(&intents),
-        "adversarial",
+        "primary",
         on_progress,
         on_usage,
         |indices| {
@@ -677,24 +508,17 @@ pub(super) async fn analyze_method_review_batch(
                 .iter()
                 .map(|index| effective_items[*index].clone())
                 .collect::<Vec<_>>();
-            let subset_intents = indices
-                .iter()
-                .map(|index| intents[*index].clone())
-                .collect::<Vec<_>>();
-            render_adversarial_batch_prompt(&subset_items, &subset_intents)
+            render_primary_batch_prompt(&subset_items)
         },
     )
     .await?;
-    input_tokens += adversarial_input;
-    output_tokens += adversarial_output;
 
     let mut retry_indices = Vec::new();
     for index in 0..effective_items.len() {
         if matches!(
-            challenges[index].tier,
+            primary_reviews[index].tier,
             crate::types::FindingTier::Unresolved
-        ) && !history_expanded[index]
-            && missing_evidence_needs_history(&challenges[index].missing_evidence)
+        ) && missing_evidence_needs_history(&primary_reviews[index].missing_evidence)
             && let Some(expanded) = super::dossier::expand_git_history_evidence(
                 &effective_items[index].file_context,
                 &effective_items[index].project_root,
@@ -703,7 +527,6 @@ pub(super) async fn analyze_method_review_batch(
             )
         {
             effective_items[index].file_context = expanded;
-            history_expanded[index] = true;
             retry_indices.push(index);
         }
     }
@@ -720,15 +543,10 @@ pub(super) async fn analyze_method_review_batch(
             .iter()
             .map(|index| effective_items[*index].clone())
             .collect::<Vec<_>>();
-        let retry_intents = retry_indices
-            .iter()
-            .map(|index| intents[*index].clone())
-            .collect::<Vec<_>>();
         let (retry_reviews, retry_input, retry_output) = call_semantic_batch(
             analyzer,
             &retry_items,
-            Some(&retry_intents),
-            "expanded adversarial",
+            "expanded primary",
             on_progress,
             on_usage,
             |indices| {
@@ -736,86 +554,68 @@ pub(super) async fn analyze_method_review_batch(
                     .iter()
                     .map(|index| retry_items[*index].clone())
                     .collect::<Vec<_>>();
-                let subset_intents = indices
-                    .iter()
-                    .map(|index| retry_intents[*index].clone())
-                    .collect::<Vec<_>>();
-                render_adversarial_batch_prompt(&subset_items, &subset_intents)
+                render_primary_batch_prompt(&subset_items)
             },
         )
         .await?;
         input_tokens += retry_input;
         output_tokens += retry_output;
         for (index, review) in retry_indices.into_iter().zip(retry_reviews) {
-            challenges[index] = review;
+            primary_reviews[index] = review;
         }
     }
 
-    let adjudication_indices = effective_items
+    let verification_indices = effective_items
         .iter()
-        .zip(&intents)
-        .zip(&challenges)
+        .zip(&primary_reviews)
         .enumerate()
-        .filter_map(|(index, ((item, intent), challenge))| {
-            requires_ai_adjudication(
+        .filter_map(|(index, (item, primary))| {
+            requires_verification_pass(
                 &item.method,
-                intent,
-                challenge,
+                primary,
                 item.repository_private_unused_candidate,
                 item.stale_discard_signature_proof.as_deref(),
             )
             .then_some(index)
         })
         .collect::<Vec<_>>();
-    let mut final_reviews = challenges.clone();
-    if !adjudication_indices.is_empty() {
+    let mut final_reviews = primary_reviews.clone();
+    if !verification_indices.is_empty() {
         if let Some(callback) = on_progress {
             callback(ReviewProgress::RetryingEvidence {
-                label: format!(
-                    "adjudicating {} disputed method(s)",
-                    adjudication_indices.len()
-                ),
+                label: format!("verifying {} flagged method(s)", verification_indices.len()),
             });
         }
-        let adjudication_items = adjudication_indices
+        let verification_items = verification_indices
             .iter()
             .map(|index| effective_items[*index].clone())
             .collect::<Vec<_>>();
-        let adjudication_intents = adjudication_indices
+        let verification_candidates = verification_indices
             .iter()
-            .map(|index| intents[*index].clone())
+            .map(|index| primary_reviews[*index].clone())
             .collect::<Vec<_>>();
-        let adjudication_challenges = adjudication_indices
-            .iter()
-            .map(|index| challenges[*index].clone())
-            .collect::<Vec<_>>();
-        let (adjudicated, final_input, final_output) = call_semantic_batch(
+        let (verified, verify_input, verify_output) = call_semantic_batch(
             analyzer,
-            &adjudication_items,
-            None,
-            "adjudication",
+            &verification_items,
+            "verification",
             on_progress,
             on_usage,
             |indices| {
                 let subset_items = indices
                     .iter()
-                    .map(|index| adjudication_items[*index].clone())
+                    .map(|index| verification_items[*index].clone())
                     .collect::<Vec<_>>();
-                let subset_intents = indices
+                let subset_candidates = indices
                     .iter()
-                    .map(|index| adjudication_intents[*index].clone())
+                    .map(|index| verification_candidates[*index].clone())
                     .collect::<Vec<_>>();
-                let subset_challenges = indices
-                    .iter()
-                    .map(|index| adjudication_challenges[*index].clone())
-                    .collect::<Vec<_>>();
-                render_adjudication_batch_prompt(&subset_items, &subset_intents, &subset_challenges)
+                render_verification_batch_prompt(&subset_items, &subset_candidates)
             },
         )
         .await?;
-        input_tokens += final_input;
-        output_tokens += final_output;
-        for (index, review) in adjudication_indices.into_iter().zip(adjudicated) {
+        input_tokens += verify_input;
+        output_tokens += verify_output;
+        for (index, review) in verification_indices.into_iter().zip(verified) {
             final_reviews[index] = review;
         }
     }
@@ -825,27 +625,6 @@ pub(super) async fn analyze_method_review_batch(
         let (attempt, tracked) = crate::llm::LLMClient::track_usage(async {
             let review = enforce_boundary_requirements(review, &item.boundary_requirements);
             let complete_context = complete_method_context(item);
-            let coordinated_signature_removal =
-                private_unused_requires_signature_change(&complete_context);
-            let (review, private_input, private_output) = refine_private_unused_if_needed(
-                analyzer,
-                &item.method,
-                review,
-                &complete_context,
-                item.repository_private_unused_candidate,
-                coordinated_signature_removal,
-                on_progress,
-            )
-            .await?;
-            let review = if item.repository_private_unused_candidate
-                && matches!(
-                    review.tier,
-                    crate::types::FindingTier::Slop | crate::types::FindingTier::KindaSlop
-                ) {
-                proven_private_unused_review(&item.method, review, coordinated_signature_removal)
-            } else {
-                review
-            };
             let (review, scoped_input, scoped_output) = refine_scoped_construct_if_needed(
                 analyzer,
                 &item.method,
@@ -863,11 +642,12 @@ pub(super) async fn analyze_method_review_batch(
             Ok::<_, String>((
                 enforce_exported_change_scope(
                     review,
-                    &item.method,
+                    item.has_repository_external_visibility,
                     item.repository_private_unused_candidate,
+                    item.compiler_returned_surface,
                 ),
-                private_input.saturating_add(scoped_input),
-                private_output.saturating_add(scoped_output),
+                scoped_input,
+                scoped_output,
             ))
         })
         .await;

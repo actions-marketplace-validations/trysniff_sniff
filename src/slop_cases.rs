@@ -252,29 +252,42 @@ pub fn parse_case_proofs(
     value: &serde_json::Value,
     cases: &[SlopCase],
 ) -> Result<Vec<CaseProof>, String> {
-    let proofs = value
-        .get("proofs")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "case proof is missing proofs array".to_string())?;
+    let parsed = parse_case_proof_rows(value)?;
     let known = cases
         .iter()
         .map(|case| case.case_id.as_str())
         .collect::<std::collections::HashSet<_>>();
-    let mut parsed = Vec::with_capacity(proofs.len());
     let mut seen = std::collections::HashSet::new();
+    for (index, proof) in parsed.iter().enumerate() {
+        if !known.contains(proof.case_id.as_str()) {
+            return Err(format!(
+                "case proof {index} references unknown case {}",
+                proof.case_id
+            ));
+        }
+        if !seen.insert(proof.case_id.as_str()) {
+            return Err(format!("case proof repeats case {}", proof.case_id));
+        }
+    }
+    if seen.len() != known.len() {
+        let mut missing = known.difference(&seen).copied().collect::<Vec<_>>();
+        missing.sort_unstable();
+        return Err(format!("case proof omitted cases: {}", missing.join(", ")));
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn parse_case_proof_rows(value: &serde_json::Value) -> Result<Vec<CaseProof>, String> {
+    let proofs = value
+        .get("proofs")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "case proof is missing proofs array".to_string())?;
+    let mut parsed = Vec::with_capacity(proofs.len());
     for (index, value) in proofs.iter().enumerate() {
         let object = value
             .as_object()
             .ok_or_else(|| format!("case proof {index} is not an object"))?;
         let case_id = required_string(object, "case_id", index)?;
-        if !known.contains(case_id.as_str()) {
-            return Err(format!(
-                "case proof {index} references unknown case {case_id}"
-            ));
-        }
-        if !seen.insert(case_id.clone()) {
-            return Err(format!("case proof repeats case {case_id}"));
-        }
         let decision = match required_string(object, "decision", index)?.as_str() {
             "validated" => CounterfactualDecision::Validated,
             "unresolved" => CounterfactualDecision::Unresolved,
@@ -300,15 +313,6 @@ pub fn parse_case_proofs(
             reason,
             edits,
         });
-    }
-    if seen.len() != known.len() {
-        let missing = known
-            .iter()
-            .filter(|case_id| !seen.contains(**case_id))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("case proof omitted cases: {missing}"));
     }
     Ok(parsed)
 }

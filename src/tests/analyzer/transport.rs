@@ -27,7 +27,7 @@ async fn method_review_keeps_llm_verdict() {
     let (verdict, _, _) = analyzer.analyze_method_review(&method, &[]).await.unwrap();
     let verdict = verdict.expect("expected method verdict");
     assert_eq!(verdict.tier, FindingTier::KindaSlop);
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -60,7 +60,7 @@ async fn speculative_method_reasons_are_cleared() {
     assert_eq!(verdict.tier, FindingTier::Clean);
     assert!(verdict.reason.is_empty());
     assert!(verdict.evidence.is_empty());
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn empty_method_reasons_are_cleared() {
     assert_eq!(verdict.tier, FindingTier::Clean);
     assert!(verdict.reason.is_empty());
     assert!(verdict.evidence.is_empty());
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -331,7 +331,9 @@ async fn method_review_includes_file_path() {
                 project_root: None,
                 callee_context: &[],
                 boundary_requirements: &[],
+                has_repository_external_visibility: false,
                 repository_private_unused_candidate: false,
+                compiler_returned_surface: false,
                 stale_discard_signature_proof: None,
             },
             None,
@@ -341,9 +343,9 @@ async fn method_review_includes_file_path() {
     let request = captured.lock().unwrap().clone();
     assert!(request.contains("File path:"));
     assert!(request.contains("src/services/webhook_service.py"));
-    assert!(request.contains("Surrounding file context:"));
+    assert!(request.contains("Repository dossier:"));
     assert!(request.contains("class WebhookService:"));
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -493,7 +495,7 @@ async fn invalid_method_evidence_is_rejected() {
     assert!(!verdict.smelly);
     assert!(verdict.reason.is_empty());
     assert!(verdict.evidence.is_empty());
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -580,15 +582,14 @@ async fn no_json_response_retries_same_request_once() {
     let (verdict, _, _) = analyzer.analyze_method_review(&method, &[]).await.unwrap();
     let verdict = verdict.expect("expected method verdict");
     assert_eq!(verdict.tier, FindingTier::KindaSlop);
-    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
 async fn broad_clean_method_still_gets_a_scoped_parameter_discard_adjudication() {
-    let intent = r#"{"choices":[{"message":{"content":"{\"intent\":\"Preserve a compatibility signature while returning the configured value.\",\"contract_status\":\"unknown\",\"necessity_check\":\"The signature contract is not established.\",\"missing_evidence\":[\"external signature consumers\"]}"}}]}"#;
     let clean = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Preserve a compatibility signature while returning the configured value.\",\"reason\":\"The broad method contract is coherent.\",\"necessity_check\":\"The compatibility signature is retained.\",\"contract_status\":\"required\",\"contract_impact\":\"The signature remains available to consumers.\",\"dependency_impact\":\"Callers may use the compatibility signature.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}]}"#;
     let scoped = r#"{"choices":[{"message":{"content":"{\"tier\":\"kinda_slop\",\"reason\":\"The pure discard expression makes readers inspect a statement with no semantic effect.\"}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![intent, clean, scoped]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![clean, scoped]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -618,15 +619,14 @@ async fn broad_clean_method_still_gets_a_scoped_parameter_discard_adjudication()
             .reason
             .contains("Delete only the no-op parameter-discard block.")
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
 async fn typed_stale_signature_proof_builds_exact_finding_from_ai_severity() {
-    let intent = r#"{"choices":[{"message":{"content":"{\"intent\":\"Normalize a value through a private repository helper.\",\"contract_status\":\"required\",\"necessity_check\":\"The helper has one resolved caller.\",\"missing_evidence\":[]}"}}]}"#;
     let clean = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Normalize a value through a private repository helper.\",\"reason\":\"The method has a coherent purpose.\",\"necessity_check\":\"The resolved caller uses the helper.\",\"contract_status\":\"required\",\"contract_impact\":\"The helper contract remains available.\",\"dependency_impact\":\"The caller invokes the helper.\",\"simplification\":\"none\",\"change_scope\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}]}"#;
     let severity = r#"{"choices":[{"message":{"content":"{\"tier\":\"kinda_slop\",\"reason\":\"Two stale parameters mildly obscure the private helper's real contract.\"}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![intent, clean, severity]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![clean, severity]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -666,7 +666,9 @@ async fn typed_stale_signature_proof_builds_exact_finding_from_ai_severity() {
                 project_root: None,
                 callee_context: &[],
                 boundary_requirements: &[],
+                has_repository_external_visibility: false,
                 repository_private_unused_candidate: false,
+                compiler_returned_surface: false,
                 stale_discard_signature_proof: Some(&proof),
             },
             None,
@@ -677,15 +679,14 @@ async fn typed_stale_signature_proof_builds_exact_finding_from_ai_severity() {
     let verdict = verdict.expect("expected proof-backed stale-signature verdict");
     assert_eq!(verdict.tier, FindingTier::KindaSlop);
     assert!(verdict.reason.contains("Remove parameters context, event"));
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
 async fn duplicated_branch_uses_ai_severity_and_deterministic_proof() {
-    let intent = r#"{"choices":[{"message":{"content":"{\"intent\":\"Return a normalized value.\",\"contract_status\":\"required\",\"necessity_check\":\"The return behavior is required.\",\"missing_evidence\":[]}"}}]}"#;
     let clean = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Return a normalized value.\",\"reason\":\"The method has a coherent purpose.\",\"necessity_check\":\"The return behavior is required.\",\"contract_status\":\"required\",\"contract_impact\":\"The callable contract remains available.\",\"dependency_impact\":\"Callers receive the same value.\",\"simplification\":\"none\",\"change_scope\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}]}"#;
     let severity = r#"{"choices":[{"message":{"content":"{\"tier\":\"slop\",\"reason\":\"The fake decision path materially obscures that both inputs receive identical behavior.\"}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![intent, clean, severity]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![clean, severity]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -715,15 +716,13 @@ async fn duplicated_branch_uses_ai_severity_and_deterministic_proof() {
         verdict.evidence,
         "    if enabled:\n        return value.strip()\n    return value.strip()"
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
-async fn broad_clean_private_unused_method_gets_final_adjudication() {
-    let intent = r#"{"choices":[{"message":{"content":"{\"intent\":\"Delegate normalization.\",\"contract_status\":\"unknown\",\"necessity_check\":\"No consumer is established.\",\"missing_evidence\":[\"consumer\"]}"}}]}"#;
+async fn clean_private_unused_method_is_not_overridden_to_slop() {
     let clean = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Delegate normalization.\",\"reason\":\"The delegate is coherent.\",\"necessity_check\":\"The body is direct.\",\"contract_status\":\"required\",\"contract_impact\":\"The method shape is retained.\",\"dependency_impact\":\"No dependency change.\",\"simplification\":\"none\",\"change_scope\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}]}"#;
-    let scoped = r#"{"choices":[{"message":{"content":"{\"tier\":\"slop\",\"pattern\":\"needless_indirection\",\"intent\":\"Unused private delegation.\",\"reason\":\"The closed-world dossier proves the private method has no consumer.\",\"necessity_check\":\"No caller, registration, export, test, protocol, or compatibility path exists.\",\"contract_status\":\"unnecessary\",\"contract_impact\":\"Deleting a repository-private unused method changes no callable contract.\",\"dependency_impact\":\"No repository dependency references the method.\",\"simplification\":\"Delete the unused private method.\",\"change_scope\":\"whole_method\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[{\"start_line\":1,\"end_line\":2,\"quote\":\"def _stale_delegate(value):\\n    return normalize(value)\"}]}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![intent, clean, scoped]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![clean]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -754,25 +753,25 @@ async fn broad_clean_private_unused_method_gets_final_adjudication() {
                 project_root: None,
                 callee_context: &[],
                 boundary_requirements: &[],
+                has_repository_external_visibility: false,
                 repository_private_unused_candidate: true,
+                compiler_returned_surface: false,
                 stale_discard_signature_proof: None,
             },
             None,
         )
         .await
         .unwrap();
-    let verdict = verdict.expect("expected adjudicated private-unused verdict");
-    assert_eq!(verdict.tier, FindingTier::Slop);
-    assert_eq!(verdict.evidence, method.source);
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    let verdict = verdict.expect("expected preserved clean verdict");
+    assert_eq!(verdict.tier, FindingTier::Clean);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn unresolved_adversarial_review_retries_after_history_expansion() {
-    let intent = r#"{"choices":[{"message":{"content":"{\"intent\":\"Preserve a repository contract.\",\"contract_status\":\"required\",\"necessity_check\":\"The source has a coherent purpose.\",\"missing_evidence\":[]}"}}]}"#;
     let unresolved = r#"{"choices":[{"message":{"content":"{\"tier\":\"unresolved\",\"pattern\":\"none\",\"intent\":\"Preserve a repository contract.\",\"reason\":\"Compatibility history has not been checked.\",\"necessity_check\":\"The current dossier cannot establish whether compatibility requires this shape.\",\"contract_status\":\"unknown\",\"contract_impact\":\"The contract impact is unknown.\",\"dependency_impact\":\"Compatibility dependencies are unknown.\",\"simplification\":\"none\",\"change_scope\":\"none\",\"behavior_status\":\"unknown\",\"missing_evidence\":[\"git history\"],\"evidence\":[]}"}}]}"#;
     let clean = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Preserve a repository contract.\",\"reason\":\"\",\"necessity_check\":\"The implementation directly serves its repository contract.\",\"contract_status\":\"required\",\"contract_impact\":\"The callable contract requires the current behavior.\",\"dependency_impact\":\"Repository dependencies use the current behavior.\",\"simplification\":\"none\",\"change_scope\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![intent, unresolved, clean]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![unresolved, clean]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -803,7 +802,9 @@ async fn unresolved_adversarial_review_retries_after_history_expansion() {
                 project_root: Some(std::path::Path::new(".")),
                 callee_context: &[],
                 boundary_requirements: &[],
+                has_repository_external_visibility: false,
                 repository_private_unused_candidate: false,
+                compiler_returned_surface: false,
                 stale_discard_signature_proof: None,
             },
             None,
@@ -815,7 +816,7 @@ async fn unresolved_adversarial_review_retries_after_history_expansion() {
         verdict.expect("expected final verdict").tier,
         FindingTier::Clean
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -834,23 +835,15 @@ async fn assert_method_reviews_resume_after_status(failure_status: u16) {
         env::set_var("SNIFF_LLM_MAX_CONCURRENCY", "1");
         env::set_var("SNIFF_LLM_METHOD_BATCH_SIZE", "4");
     }
-    let valid = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Implement the method contract.\",\"reason\":\"clean\",\"necessity_check\":\"The implementation is required by its contract.\",\"contract_status\":\"required\",\"contract_impact\":\"The method contract requires the current shape.\",\"dependency_impact\":\"Known callers depend on the current behavior.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":1}}"#;
-    let _ = &valid;
-    let partial_batch_intent = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"intent\":\"Implement first.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]}]}"}}],"usage":{"prompt_tokens":7,"completion_tokens":1,"prompt_cache_hit_tokens":3}}"#;
-    let batch_intent = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"intent\":\"Implement first.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]},{\"method_key\":\"m1\",\"intent\":\"Implement second.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]},{\"method_key\":\"m2\",\"intent\":\"Implement third.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]},{\"method_key\":\"m3\",\"intent\":\"Implement fourth.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]}]}"}}],"usage":{"prompt_tokens":101,"completion_tokens":11,"prompt_cache_hit_tokens":51}}"#;
-    let batch_semantic = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Implement first.\",\"reason\":\"clean\",\"necessity_check\":\"Direct implementation.\",\"contract_status\":\"required\",\"contract_impact\":\"Required.\",\"dependency_impact\":\"Callers use it.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]},{\"method_key\":\"m1\",\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Implement second.\",\"reason\":\"clean\",\"necessity_check\":\"Direct implementation.\",\"contract_status\":\"required\",\"contract_impact\":\"Required.\",\"dependency_impact\":\"Callers use it.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]},{\"method_key\":\"m2\",\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Implement third.\",\"reason\":\"clean\",\"necessity_check\":\"Direct implementation.\",\"contract_status\":\"required\",\"contract_impact\":\"Required.\",\"dependency_impact\":\"Callers use it.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]},{\"method_key\":\"m3\",\"tier\":\"clean\",\"pattern\":\"none\",\"intent\":\"Implement fourth.\",\"reason\":\"clean\",\"necessity_check\":\"Direct implementation.\",\"contract_status\":\"required\",\"contract_impact\":\"Required.\",\"dependency_impact\":\"Callers use it.\",\"simplification\":\"none\",\"behavior_status\":\"preserved\",\"missing_evidence\":[],\"evidence\":[]}]}"}}],"usage":{"prompt_tokens":202,"completion_tokens":22}}"#;
-    let _ = &batch_semantic;
-    let compact_batch_semantic = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"clean\"},{\"method_key\":\"m1\",\"tier\":\"clean\",\"reason\":\"clean\"},{\"method_key\":\"m2\",\"tier\":\"clean\",\"reason\":\"clean\"},{\"method_key\":\"m3\",\"tier\":\"clean\",\"reason\":\"clean\"}]}"}}],"usage":{"prompt_tokens":202,"completion_tokens":22}}"#;
-    let single_batch_intent = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"intent\":\"Implement fifth.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":1}}"#;
-    let single_batch_semantic = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"clean\"}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":1}}"#;
+    let partial_batch_primary = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"clean\"}]}"}}],"usage":{"prompt_tokens":108,"completion_tokens":12,"prompt_cache_hit_tokens":54}}"#;
+    let compact_batch_repair = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"clean\"},{\"method_key\":\"m1\",\"tier\":\"clean\",\"reason\":\"clean\"},{\"method_key\":\"m2\",\"tier\":\"clean\",\"reason\":\"clean\"}]}"}}],"usage":{"prompt_tokens":202,"completion_tokens":22}}"#;
+    let single_batch_semantic = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"clean\"}]}"}}],"usage":{"prompt_tokens":20,"completion_tokens":2}}"#;
     let (endpoint, hits) = spawn_http_status_sequence_server_with_bodies(
-        vec![200, 200, 200, failure_status, 200, 200],
+        vec![200, 200, failure_status, 200],
         vec![
-            partial_batch_intent,
-            batch_intent,
-            compact_batch_semantic,
+            partial_batch_primary,
+            compact_batch_repair,
             "provider failure",
-            single_batch_intent,
             single_batch_semantic,
         ],
     );
@@ -1000,7 +993,7 @@ async fn assert_method_reviews_resume_after_status(failure_status: u16) {
     assert!(
         completed
             .iter()
-            .all(|entry| entry["prompt_contract_version"] == "semantic-method-v28")
+            .all(|entry| entry["prompt_contract_version"] == "semantic-method-v30")
     );
     let resumed_client = Arc::new(
         LLMClient::new(cfg(&endpoint), Some("test-key".to_string())).with_max_attempt_count(1),
@@ -1031,7 +1024,7 @@ async fn assert_method_reviews_resume_after_status(failure_status: u16) {
     assert_eq!(output_tokens, 36);
     assert_eq!(resumed_client.cached_input_tokens(), 54);
     assert_eq!(verdicts.len(), 5);
-    assert_eq!(hit_count, 6);
+    assert_eq!(hit_count, 4);
     assert!(journal_exists_after_resume);
     std::fs::remove_file(journal).ok();
 }
@@ -1070,7 +1063,10 @@ async fn batch_completion_is_fsynced_before_a_later_item_fails() {
             project_root: Box::new(std::path::PathBuf::from(".")),
             callee_context: vec![],
             boundary_requirements: vec![],
+            has_repository_external_visibility: true,
             repository_private_unused_candidate: false,
+            compiler_returned_surface: false,
+            compare_forwarding: false,
             stale_discard_signature_proof: None,
         }
     };
@@ -1155,17 +1151,9 @@ async fn partial_batch_repairs_only_the_missing_method_key() {
         env::set_var("SNIFF_LLM_MAX_CONCURRENCY", "1");
         env::set_var("SNIFF_LLM_METHOD_BATCH_SIZE", "4");
     }
-    let partial_batch_intent = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"intent\":\"Implement first.\",\"contract_status\":\"required\",\"necessity_check\":\"Direct implementation.\",\"missing_evidence\":[]}] }"}}]}"#;
-    let batch_semantic = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"The direct return serves the established contract.\"},{\"method_key\":\"m1\",\"tier\":\"clean\",\"reason\":\"The direct return serves the established contract.\"}]}"}}]}"#;
-    let file_clean = r#"{"choices":[{"message":{"content":"{\"smelly\":false,\"tier\":\"clean\",\"evidence\":\"\",\"cohesive\":true,\"name_accurate\":true,\"reason\":\"cohesive file\"}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![
-        partial_batch_intent,
-        partial_batch_intent,
-        batch_semantic,
-        batch_semantic,
-        file_clean,
-        file_clean,
-    ]);
+    let partial_batch_primary = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"The direct return serves the established contract.\"}]}"}}]}"#;
+    let (endpoint, hits) =
+        spawn_openai_style_server_sequence(vec![partial_batch_primary, partial_batch_primary]);
     let client = Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string())));
     let source = "def first():\n    return 1\n\ndef second():\n    return 2\n";
     let method = |name: &str, start_line: usize, value: usize| MethodRecord {
@@ -1203,7 +1191,7 @@ async fn partial_batch_repairs_only_the_missing_method_key() {
             .all(|verdict| verdict.tier == FindingTier::Clean),
         "unexpected compact batch verdicts: {verdicts:#?}"
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -1214,14 +1202,11 @@ async fn malformed_batch_is_split_until_each_method_receives_a_valid_review() {
         env::set_var("SNIFF_LLM_METHOD_BATCH_SIZE", "2");
     }
     let malformed_batch = r#"{"choices":[{"message":{"content":"{\"tier\":\"clean\"}"}}]}"#;
-    let singleton_intent = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"intent\":\"Return the configured value.\",\"contract_status\":\"required\",\"necessity_check\":\"The direct return implements the method contract.\",\"missing_evidence\":[]}] }"}}]}"#;
     let singleton_clean = r#"{"choices":[{"message":{"content":"{\"reviews\":[{\"method_key\":\"m0\",\"tier\":\"clean\",\"reason\":\"The direct return serves the established contract.\"}]}"}}]}"#;
     let (endpoint, hits) = spawn_openai_style_server_sequence(vec![
         malformed_batch,
         malformed_batch,
-        singleton_intent,
         singleton_clean,
-        singleton_intent,
         singleton_clean,
     ]);
     let client = Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string())));
@@ -1260,14 +1245,13 @@ async fn malformed_batch_is_split_until_each_method_receives_a_valid_review() {
             .all(|verdict| verdict.tier == FindingTier::Clean),
         "unexpected split batch verdicts: {verdicts:#?}"
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 6);
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
-async fn disagreement_runs_a_final_adjudication_pass() {
+async fn flagged_finding_runs_a_verification_pass() {
     let slop = r#"{"choices":[{"message":{"content":"{\"smelly\":true,\"tier\":\"slop\",\"evidence\":\"return 1\",\"reason\":\"unnecessary machinery\"}"}}]}"#;
-    let clean = r#"{"choices":[{"message":{"content":"{\"smelly\":false,\"tier\":\"clean\",\"evidence\":\"\",\"reason\":\"clean\"}"}}]}"#;
-    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![slop, clean, slop]);
+    let (endpoint, hits) = spawn_openai_style_server_sequence(vec![slop, slop]);
     let analyzer = Analyzer {
         llm_client: Arc::new(LLMClient::new(cfg(&endpoint), Some("test-key".to_string()))),
         in_tok: AtomicUsize::new(0),
@@ -1290,5 +1274,5 @@ async fn disagreement_runs_a_final_adjudication_pass() {
 
     let (verdict, _, _) = analyzer.analyze_method_review(&method, &[]).await.unwrap();
     assert_eq!(verdict.unwrap().tier, FindingTier::Slop);
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

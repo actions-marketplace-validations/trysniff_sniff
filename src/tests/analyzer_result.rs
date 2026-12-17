@@ -735,3 +735,34 @@ fn unresolved_semantic_review_is_explicit_and_not_smelly() {
     assert!(!verdict.smelly);
     assert!(verdict.reason.contains("Missing evidence"));
 }
+
+#[test]
+fn compact_primary_clean_and_slop_reviews_parse_without_14_field_wall() {
+    let clean = serde_json::json!({
+        "tier": "clean",
+        "reason": "Direct input validation with clear contract."
+    });
+    let parsed_clean = parse_semantic_method_review(&clean, "return value\n", 1, 1).unwrap();
+    assert_eq!(parsed_clean.tier, FindingTier::Clean);
+    assert_eq!(parsed_clean.contract_status, "required");
+    assert_eq!(parsed_clean.behavior_status, "preserved");
+
+    let source = "export function isRequestedOrder(a, b) {\n  return matchesOrder(a, b);\n}\n";
+    let slop = serde_json::json!({
+        "tier": "slop",
+        "pattern": "needless_indirection",
+        "reason": "Pure forwarding wrapper with no distinct behavior.",
+        "simplification": "Call matchesOrder directly in callers and inline isRequestedOrder.",
+        "change_scope": "whole_method",
+        "evidence": [{
+            "start_line": 1,
+            "end_line": 3,
+            "quote": "return matchesOrder(a, b);"
+        }]
+    });
+    let parsed_slop = parse_semantic_method_review(&slop, source, 1, 3).unwrap();
+    assert_eq!(parsed_slop.tier, FindingTier::Slop);
+    assert_eq!(parsed_slop.change_scope, "whole_method");
+    assert_eq!(parsed_slop.contract_status, "unnecessary");
+    assert_eq!(parsed_slop.behavior_status, "preserved");
+}

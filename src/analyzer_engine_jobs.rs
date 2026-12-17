@@ -274,6 +274,15 @@ impl ReviewJob {
                 }
                 push_identity_field(
                     &mut identity,
+                    "has_repository_external_visibility",
+                    if dossier.has_repository_external_visibility {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                );
+                push_identity_field(
+                    &mut identity,
                     "private_unused_candidate",
                     if dossier.repository_private_unused_candidate {
                         "true"
@@ -281,6 +290,12 @@ impl ReviewJob {
                         "false"
                     },
                 );
+                if dossier.compiler_returned_surface {
+                    push_identity_field(&mut identity, "compiler_returned_surface", "true");
+                }
+                if dossier.compare_forwarding {
+                    push_identity_field(&mut identity, "forwarding_comparison_policy", "v1");
+                }
                 if let Some(proof) = dossier.stale_discard_signature_proof.as_deref() {
                     push_identity_field(&mut identity, "stale_discard_proof", "present");
                     push_identity_field(
@@ -576,8 +591,10 @@ async fn run_review_job(
                     project_root: Some(&dossier.project_root),
                     callee_context: &dossier.callees,
                     boundary_requirements: &dossier.boundary_requirements,
+                    has_repository_external_visibility: dossier.has_repository_external_visibility,
                     repository_private_unused_candidate: dossier
                         .repository_private_unused_candidate,
+                    compiler_returned_surface: dossier.compiler_returned_surface,
                     stale_discard_signature_proof: dossier.stale_discard_signature_proof.as_deref(),
                 },
                 on_progress,
@@ -733,7 +750,10 @@ async fn run_review_unit_untracked(
             project_root: dossier.project_root,
             callee_context: dossier.callees,
             boundary_requirements: dossier.boundary_requirements,
+            has_repository_external_visibility: dossier.has_repository_external_visibility,
             repository_private_unused_candidate: dossier.repository_private_unused_candidate,
+            compiler_returned_surface: dossier.compiler_returned_surface,
+            compare_forwarding: dossier.compare_forwarding,
             stale_discard_signature_proof: dossier.stale_discard_signature_proof,
         });
     }

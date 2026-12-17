@@ -46,11 +46,13 @@ pub(super) fn write_markdown_report(
             &mut md_lines,
         );
         render_unresolved_synthesis_cases(run_report, &mut md_lines);
+        render_rejected_by_checks_cases(run_report, &mut md_lines);
     }
     append_footer(
         &mut md_lines,
         &run_report.stats,
         &run_report.llm_verdicts,
+        &run_report.slop_cases,
         cost_str,
     );
     write_report_atomically(
@@ -204,6 +206,14 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
     md_lines.push(String::new());
     md_lines.push(format!("- **Verdict:** `{}`", case.tier.label()));
     md_lines.push(format!("- **Pattern:** `{}`", case.pattern.as_str()));
+    let verification_status = if case.proof_level > crate::slop_cases::ProofLevel::P0SourceReasoning
+        && !case.counterfactual_edits.is_empty()
+    {
+        format!("Verified edit (`{}`)", case.proof_level.label())
+    } else {
+        "Advisory — manual verification needed (`P0 source reasoning`)".to_string()
+    };
+    md_lines.push(format!("- **Verification:** {verification_status}"));
     md_lines.push(format!("- **Proof level:** `{}`", case.proof_level.label()));
     if let Some(evidence) = case.evidence.first() {
         md_lines.push(format!(
@@ -226,8 +236,14 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
         case.contract_boundary
     ));
     md_lines.push(format!("- **Counterfactual:** {}", case.counterfactual));
+    if !case.unresolved_assumptions.is_empty() {
+        md_lines.push(format!(
+            "- **Verification note:** {}",
+            case.unresolved_assumptions.join("; ")
+        ));
+    }
     if !case.counterfactual_edits.is_empty() {
-        md_lines.push("- **Syntax-validated counterfactual edits:**".to_string());
+        md_lines.push("- **Verified counterfactual edits:**".to_string());
         for edit in &case.counterfactual_edits {
             md_lines.push(format!(
                 "  - `{}` lines `{}-{}`:",
@@ -251,12 +267,39 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
     md_lines.push(String::new());
 }
 
+pub(super) fn is_rejected_by_checks(case: &crate::slop_cases::SlopCase) -> bool {
+    case.tier == FindingTier::Unresolved
+        && case
+            .provenance
+            .iter()
+            .any(|source| source == "counterfactual:disproved")
+}
+
+fn verdict_is_rejected_by_checks(
+    verdict: &LLMVerdict,
+    cases: &[crate::slop_cases::SlopCase],
+) -> bool {
+    let Some(method_name) = verdict.method_name.as_deref() else {
+        return false;
+    };
+    cases.iter().any(|case| {
+        is_rejected_by_checks(case)
+            && case.evidence.iter().any(|evidence| {
+                evidence.file_path == verdict.file_path
+                    && evidence.method_name == method_name
+                    && evidence.start_line == verdict.start_line
+                    && evidence.end_line == verdict.end_line
+            })
+    })
+}
+
 fn render_unresolved_synthesis_cases(run_report: &RunReport, md_lines: &mut Vec<String>) {
     let cases = run_report
         .slop_cases
         .iter()
         .filter(|case| {
             case.tier == FindingTier::Unresolved
+                && !is_rejected_by_checks(case)
                 && case.provenance.iter().any(|source| {
                     source.starts_with("adversarial_verifier:")
                         || source.starts_with("counterfactual:")
@@ -276,6 +319,43 @@ fn render_unresolved_synthesis_cases(run_report: &RunReport, md_lines: &mut Vec<
         md_lines.push(format!(
             "- `{}`: {}",
             case.case_id,
+            case.unresolved_assumptions.join("; ")
+        ));
+    }
+    md_lines.push(String::new());
+}
+
+fn render_rejected_by_checks_cases(run_report: &RunReport, md_lines: &mut Vec<String>) {
+    let cases = run_report
+        .slop_cases
+        .iter()
+        .filter(|case| is_rejected_by_checks(case))
+        .collect::<Vec<_>>();
+    if cases.is_empty() {
+        return;
+    }
+    md_lines.push("## Rejected by Checks".to_string());
+    md_lines.push(String::new());
+    md_lines.push(
+        "_These proposed edits were disproved by verification checks (failing tests on a passing baseline, changed differential output, or public contract breakage) and are not recommended._".to_string(),
+    );
+    md_lines.push(String::new());
+    for case in cases {
+        let label = case
+            .evidence
+            .first()
+            .map(|evidence| {
+                format!(
+                    "`{}` :: `{}` (lines `{}-{}`)",
+                    evidence.file_path,
+                    evidence.method_name,
+                    evidence.start_line,
+                    evidence.end_line
+                )
+            })
+            .unwrap_or_else(|| format!("`{}`", case.case_id));
+        md_lines.push(format!(
+            "- {label}: {}",
             case.unresolved_assumptions.join("; ")
         ));
     }
@@ -350,7 +430,11 @@ fn render_method_tier(
     let matching = verdicts
         .iter()
         .copied()
-        .filter(|verdict| verdict.tier == tier)
+        .filter(|verdict| {
+            verdict.tier == tier
+                && (tier != FindingTier::Unresolved
+                    || !verdict_is_rejected_by_checks(verdict, cases))
+        })
         .collect::<Vec<_>>();
     if matching.is_empty() {
         return;
@@ -717,9 +801,59 @@ mod tests {
 
         assert!(md.contains("## Slop Findings"));
         assert!(md.contains("`src/demo.py` :: `demo`"));
+        assert!(md.contains("**Verification:** Advisory — manual verification needed"));
         assert!(md.contains("**Lines:** `10-12`"));
         assert!(md.contains("**Counterfactual:** Return value directly."));
         assert!(md.contains("if enabled:"));
+    }
+
+    #[test]
+    fn markdown_report_distinguishes_verified_edits_from_advisory_findings() {
+        let mut verified_case = SlopCase {
+            case_id: "unit-verified".to_string(),
+            tier: FindingTier::Slop,
+            pattern: SlopPattern::CeremonialLogic,
+            mechanism: "Redundant branch.".to_string(),
+            intent: "Return the value.".to_string(),
+            evidence: vec![crate::slop_cases::CaseEvidence {
+                unit_id: "unit-verified".to_string(),
+                file_path: "src/demo.py".to_string(),
+                method_name: "demo".to_string(),
+                start_line: 10,
+                end_line: 12,
+                quote: "if enabled:\n    return value".to_string(),
+            }],
+            affected_units: vec!["unit-verified".to_string()],
+            contract_boundary: "Signature stays unchanged.".to_string(),
+            counterfactual: "Return value directly.".to_string(),
+            counterfactual_edits: vec![crate::slop_cases::CounterfactualEdit {
+                file_path: "src/demo.py".to_string(),
+                start_line: 10,
+                end_line: 12,
+                replacement: "    return value\n".to_string(),
+            }],
+            proof_level: ProofLevel::P3SurfaceValidated,
+            unresolved_assumptions: Vec::new(),
+            provenance: vec!["counterfactual:surface_validated".to_string()],
+        };
+        let mut md_lines = Vec::new();
+        render_case(&verified_case, &mut md_lines);
+        let verified_md = md_lines.join("\n");
+        assert!(verified_md.contains("**Verification:** Verified edit (`P3 surface validated`)"));
+        assert!(verified_md.contains("**Verified counterfactual edits:**"));
+
+        verified_case.proof_level = ProofLevel::P0SourceReasoning;
+        verified_case.counterfactual_edits.clear();
+        verified_case
+            .unresolved_assumptions
+            .push("Multi-file caller update needs manual verification.".to_string());
+        let mut advisory_lines = Vec::new();
+        render_case(&verified_case, &mut advisory_lines);
+        let advisory_md = advisory_lines.join("\n");
+        assert!(advisory_md.contains("**Verification:** Advisory — manual verification needed"));
+        assert!(advisory_md.contains(
+            "**Verification note:** Multi-file caller update needs manual verification."
+        ));
     }
 
     #[test]
@@ -743,5 +877,63 @@ mod tests {
 
         assert!(error.contains("missing Simplification:"));
         assert!(!std::path::Path::new(&out_path).exists());
+    }
+
+    #[test]
+    fn rejected_by_checks_renders_once_and_not_under_unresolved_sections() {
+        let mut rejected_verdict = method_verdict(FindingTier::Unresolved);
+        rejected_verdict.reason =
+            "Missing evidence: counterfactual edit was disproved by checks: public surface changed"
+                .to_string();
+        let report = RunReport {
+            file_verdicts: vec![],
+            static_flags: vec![],
+            llm_verdicts: vec![rejected_verdict],
+            method_review_records: vec![],
+            slop_cases: vec![SlopCase {
+                case_id: "unit-rejected".to_string(),
+                tier: FindingTier::Unresolved,
+                pattern: SlopPattern::None,
+                mechanism: "Redundant branch.".to_string(),
+                intent: "Return the value.".to_string(),
+                evidence: vec![crate::slop_cases::CaseEvidence {
+                    unit_id: "unit-rejected".to_string(),
+                    file_path: "src/demo.py".to_string(),
+                    method_name: "demo".to_string(),
+                    start_line: 10,
+                    end_line: 12,
+                    quote: "if enabled:\n    return value".to_string(),
+                }],
+                affected_units: vec!["unit-rejected".to_string()],
+                contract_boundary: "Signature stays unchanged.".to_string(),
+                counterfactual: "Return value directly.".to_string(),
+                counterfactual_edits: vec![],
+                proof_level: ProofLevel::P0SourceReasoning,
+                unresolved_assumptions: vec![
+                    "counterfactual edit was rejected by verification checks: counterfactual public surface changed for src/demo.py".to_string(),
+                ],
+                provenance: vec!["counterfactual:disproved".to_string()],
+            }],
+            stats: RunStats {
+                files_scanned: 1,
+                methods_analyzed: 1,
+                method_reviews_expected: 1,
+                method_reviews_completed: 1,
+                ..RunStats::default()
+            },
+        };
+        let out_path = temp_report_path();
+        write_markdown_report(&report, &out_path, "$0.00").unwrap();
+        let md = fs::read_to_string(&out_path).unwrap();
+        let _ = fs::remove_file(&out_path);
+
+        assert!(md.contains("## Rejected by Checks"));
+        assert!(md.contains("`src/demo.py` :: `demo` (lines `10-12`)"));
+        assert!(md.contains("**Rejected by checks:** 1"));
+        assert!(md.contains("**Unresolved reviews:** 0"));
+        assert!(md.contains("**Slop findings:** 0 slop | 0 kinda slop"));
+        assert!(!md.contains("## Slop Findings"));
+        assert!(!md.contains("## Unresolved Reviews"));
+        assert!(!md.contains("## Unresolved Case Reviews"));
     }
 }

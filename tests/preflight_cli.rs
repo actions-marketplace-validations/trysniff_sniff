@@ -220,3 +220,39 @@ fn zero_budget_creates_a_resumable_journal_without_reaching_the_provider() {
         "{status_stderr}"
     );
 }
+
+#[test]
+fn estimate_respects_only_and_diff_scope_flags() {
+    let root = fixture();
+    std::fs::write(
+        root.join("extra.py"),
+        "def helper() -> int:\n    return 1\n\ndef second() -> int:\n    return 2\n",
+    )
+    .expect("extra source");
+
+    let only_output = run_sniff(&[
+        "--skip-dotenv",
+        "--estimate",
+        "--only",
+        "example.py",
+        root.to_str().expect("UTF-8 fixture path"),
+    ]);
+    assert!(only_output.status.success(), "{only_output:?}");
+    let only_stdout = String::from_utf8_lossy(&only_output.stdout);
+    assert!(only_stdout.contains("files: 1"), "{only_stdout}");
+    assert!(only_stdout.contains("methods: 1"), "{only_stdout}");
+
+    let diff_output = run_sniff(&[
+        "--skip-dotenv",
+        "--estimate",
+        "--diff",
+        "HEAD",
+        root.to_str().expect("UTF-8 fixture path"),
+    ]);
+    std::fs::remove_dir_all(&root).ok();
+
+    assert!(diff_output.status.success(), "{diff_output:?}");
+    let diff_stdout = String::from_utf8_lossy(&diff_output.stdout);
+    assert!(diff_stdout.contains("files: 1"), "{diff_stdout}");
+    assert!(diff_stdout.contains("methods: 2"), "{diff_stdout}");
+}

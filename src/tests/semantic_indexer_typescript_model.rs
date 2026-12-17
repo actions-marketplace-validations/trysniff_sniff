@@ -47,7 +47,7 @@ fn sidecar_command_uses_exact_pinned_compiler_without_indexer_bootstrap() {
     let sidecar = root
         .path()
         .join(INDEXER_TEMP_DIR)
-        .join("typescript-project-model.js");
+        .join("typescript-project-model.cjs");
     let input = root.path().join(INDEXER_TEMP_DIR).join("input.json");
     let compiler = root.path().parent().unwrap().join("pinned/typescript.js");
     let args = model_arguments(root.path(), &sidecar, &compiler, &input);

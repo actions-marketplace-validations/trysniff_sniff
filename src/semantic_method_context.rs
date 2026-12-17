@@ -12,11 +12,15 @@ use std::path::Path;
 
 #[path = "semantic_method_context_contracts.rs"]
 mod contracts;
+#[path = "semantic_method_forwarding.rs"]
+mod forwarding;
+pub(crate) use forwarding::has_direct_forwarding;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CompilerMethodWorld {
     pub(super) variant: SemanticIndexVariant,
     pub(super) lines: Vec<String>,
+    pub(super) returned_callable: bool,
 }
 
 #[cfg(test)]
@@ -52,6 +56,7 @@ pub(super) fn compiler_method_worlds(
             repository_root.display()
         )
     })?;
+    let forwarding = forwarding::Forwarding::collect(&canonical_root, files, index, join);
     let mut contexts = BTreeMap::new();
     for binding in join.bindings.values() {
         let file = files
@@ -73,9 +78,17 @@ pub(super) fn compiler_method_worlds(
             &binding.method.name,
             binding.method.start_line as usize,
         );
+        let mut lines = render_binding_facts(index, binding, &contracts);
+        let returned_callable = if let SemanticResolution::Resolved { value } = &binding.symbol {
+            forwarding.render(value, &mut lines);
+            forwarding.is_returned(value)
+        } else {
+            false
+        };
         let context = CompilerMethodWorld {
             variant: index.variant.clone(),
-            lines: render_binding_facts(index, binding, &contracts),
+            lines,
+            returned_callable,
         };
         if contexts.insert(key.clone(), context).is_some() {
             return Err(format!("duplicate compiler method context: {key}"));
