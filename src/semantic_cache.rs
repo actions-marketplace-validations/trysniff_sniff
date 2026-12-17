@@ -11,7 +11,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const CACHE_FORMAT_VERSION: u32 = 4;
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
-const INDEX_CONTRACT: &str = concat!("source-index-v4/", env!("CARGO_PKG_VERSION"));
+const INDEX_CONTRACT: &str = concat!("source-index-v5/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheDisposition {

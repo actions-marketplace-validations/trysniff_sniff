@@ -1155,3 +1155,41 @@ fn checked_symbol_parse_uses_supplied_snapshot_bytes() {
             .any(|definition| definition.name == "committed_symbol")
     );
 }
+
+#[test]
+fn same_line_typescript_anonymous_arrows_get_distinct_method_identities() {
+    let source = concat!(
+        "export function render(items: { ok: boolean; name: string }[]) {\n",
+        "  const names = items.filter((item) => item.ok).map((item) => item.name);\n",
+        "  const nested = items.map((item) => items.find((other) => {\n",
+        "    return other.name === item.name;\n",
+        "  }));\n",
+        "  return [names, nested];\n",
+        "}\n",
+    );
+    let record = crate::parser::parse_source_for_review_checked("ops.tsx", source.as_bytes())
+        .expect("valid TypeScript with multiple same-line arrows should parse");
+    let anonymous = record
+        .methods
+        .iter()
+        .filter(|method| method.name.starts_with("<anonymous@"))
+        .map(|method| (method.name.clone(), method.start_line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        anonymous.len(),
+        4,
+        "expected all 4 anonymous arrows: {anonymous:?}"
+    );
+    let unique_keys = record
+        .methods
+        .iter()
+        .map(|method| {
+            crate::semantic_method_join::method_context_key(
+                &record.file_path,
+                &method.name,
+                method.start_line,
+            )
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique_keys.len(), record.methods.len());
+}

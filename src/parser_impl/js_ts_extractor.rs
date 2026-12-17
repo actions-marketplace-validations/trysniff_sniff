@@ -166,8 +166,25 @@ impl<'a> OxcExtractor<'a> {
         Some(format!("{}.{}", qualifier, expr.property.name))
     }
 
+    fn column_for_offset(&self, offset: u32, line: usize) -> usize {
+        let line_start = self
+            .line_index
+            .line_starts
+            .get(line.saturating_sub(1))
+            .copied()
+            .unwrap_or(0);
+        (offset as usize).saturating_sub(line_start) + 1
+    }
+
     fn anonymous_name(&self, span: Span) -> String {
-        format!("<anonymous@{}>", self.line_for_offset(span.start))
+        let line = self.line_for_offset(span.start);
+        let base = format!("<anonymous@{line}>");
+        if self.methods.iter().any(|method| method.name == base) {
+            let column = self.column_for_offset(span.start, line);
+            format!("<anonymous@{line}:{column}>")
+        } else {
+            base
+        }
     }
 
     fn is_direct_callable_expression(expression: &Expression<'a>) -> bool {
