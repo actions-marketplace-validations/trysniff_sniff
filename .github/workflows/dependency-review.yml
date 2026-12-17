@@ -13,6 +13,7 @@ concurrency:
 jobs:
   dependency-review:
     name: dependency-review
+    if: ${{ !github.event.repository.private }}
     runs-on: [self-hosted, linux, x64, sniff]
     steps:
       - uses: actions/checkout@v6

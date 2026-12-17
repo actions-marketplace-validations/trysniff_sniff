@@ -33,8 +33,7 @@ jobs:
           for dir in \
             "$HOME/.cargo/bin" \
             "$HOME/.local/bin" \
-            "/usr/local/go/bin" \
-            "/opt/gradle/bin"; do
+            "/usr/local/go/bin"; do
             if [ -d "$dir" ]; then
               echo "$dir" >> "$GITHUB_PATH"
             fi
