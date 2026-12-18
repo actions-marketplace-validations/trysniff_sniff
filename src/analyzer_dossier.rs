@@ -56,6 +56,10 @@ pub(super) struct DossierRepositoryIndex<'a> {
     test_runner_methods: HashSet<(String, usize)>,
     private_js_ts_package_files: HashSet<String>,
     twins_by_method: HashMap<TwinMethodKey, Vec<StructuralTwin>>,
+    reachability_by_method: HashMap<ReachabilityMethodKey, ReachabilityFinding>,
+    chains_by_method: HashMap<ChainMethodKey, Vec<ChainFinding>>,
+    state_machines_by_method: HashMap<StateMachineMethodKey, Vec<StateMachineFinding>>,
+    callee_summaries_by_method: HashMap<SummaryMethodKey, Vec<CalleeSummaryEntry>>,
 }
 
 impl<'a> DossierRepositoryIndex<'a> {
@@ -266,6 +270,25 @@ pub(super) fn build_dossier_repository_index<'a>(
     }
 
     let twins_by_method = build_structural_twin_index(file_records, &test_runner_methods);
+    let reachability_by_method = build_reachability_index(
+        graph,
+        file_records,
+        &files_by_lower_path,
+        &source_lines,
+        &test_runner_methods,
+        &private_js_ts_package_files,
+        &unresolved_sites_by_leaf,
+    );
+    let chains_by_method = build_chain_and_abstraction_index(
+        graph,
+        file_records,
+        &files_by_lower_path,
+        &test_runner_methods,
+        &private_js_ts_package_files,
+    );
+    let state_machines_by_method = build_state_machine_index(file_records, &test_runner_methods);
+    let callee_summaries_by_method =
+        build_callee_summary_index(file_records, &files_by_lower_path, &test_runner_methods);
 
     DossierRepositoryIndex {
         graph,
@@ -283,6 +306,10 @@ pub(super) fn build_dossier_repository_index<'a>(
         test_runner_methods,
         private_js_ts_package_files,
         twins_by_method,
+        reachability_by_method,
+        chains_by_method,
+        state_machines_by_method,
+        callee_summaries_by_method,
     }
 }
 
@@ -1052,17 +1079,40 @@ fn contains_quoted_identifier_literal(line: &str, identifier: &str) -> bool {
 mod repository;
 use repository::*;
 
+#[path = "analyzer_dossier_chains.rs"]
+mod chains;
 #[path = "analyzer_dossier_proofs.rs"]
 mod proofs;
+#[path = "analyzer_dossier_reachability.rs"]
+mod reachability;
+#[path = "analyzer_dossier_state_machines.rs"]
+mod state_machines;
+#[path = "analyzer_dossier_summaries.rs"]
+mod summaries;
 #[path = "analyzer_dossier_twins.rs"]
 mod twins;
 #[path = "analyzer_dossier_unused_params.rs"]
 mod unused_params;
+use chains::{
+    ChainFinding, ChainMethodKey, build_chain_and_abstraction_index, lookup_chain_findings,
+};
 pub(super) use proofs::{
     duplicated_branch_construct, python_parameter_discard_block,
     rejected_non_exhaustive_duplicate_branch,
 };
 use proofs::{is_lexical_call_site, python_stale_discard_signature_proof};
+use reachability::{
+    ReachabilityFinding, ReachabilityMethodKey, build_reachability_index,
+    lookup_reachability_finding,
+};
+use state_machines::{
+    StateMachineFinding, StateMachineMethodKey, build_state_machine_index,
+    lookup_state_machine_findings,
+};
+use summaries::{
+    CalleeSummaryEntry, SummaryMethodKey, build_callee_summary_index, lookup_callee_summaries,
+    render_callee_summaries,
+};
 use twins::{StructuralTwin, TwinMethodKey, build_structural_twin_index};
 use unused_params::unused_method_parameters;
 
