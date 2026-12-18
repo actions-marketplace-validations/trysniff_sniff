@@ -801,3 +801,61 @@ fn whole_method_deletion_accepts_named_callable_without_generic_noun() {
     let err = parse_semantic_method_review(&local_only, source, 1, 3).unwrap_err();
     assert!(err.contains("whole_method change_scope is valid only"));
 }
+
+#[test]
+fn contract_drift_allows_divergent_contract_and_contract_drift_behavior_only_for_drift_pattern() {
+    let source = "def _normalize_headers(headers):\n    return {k.strip().lower(): v for k, v in headers.items()}\n";
+    let drift = serde_json::json!({
+        "tier": "slop",
+        "pattern": "contract_drift",
+        "reason": "Missing `if not name:` guard that sibling ingress._normalize_headers enforces.",
+        "simplification": "Reconcile empty-header filtering with ingress._normalize_headers or share one helper.",
+        "change_scope": "local",
+        "contract_status": "divergent",
+        "behavior_status": "contract_drift",
+        "evidence": [{
+            "start_line": 2,
+            "end_line": 2,
+            "quote": "return {k.strip().lower(): v for k, v in headers.items()}"
+        }]
+    });
+    let parsed = parse_semantic_method_review(&drift, source, 1, 2)
+        .expect("contract_drift finding with contract_drift behavior_status should parse");
+    assert_eq!(parsed.pattern, SlopPattern::ContractDrift);
+    assert_eq!(parsed.contract_status, "divergent");
+    assert_eq!(parsed.behavior_status, "contract_drift");
+
+    let compact_drift = serde_json::json!({
+        "tier": "kinda_slop",
+        "pattern": "contract_drift",
+        "reason": "Divergent pre-1.0 major bump rule compared with versioning/tags._bump_semver.",
+        "simplification": "Confirm canonical pre-1.0 semver bump rule and share one implementation.",
+        "change_scope": "local",
+        "evidence": [{
+            "start_line": 2,
+            "end_line": 2,
+            "quote": "return {k.strip().lower(): v for k, v in headers.items()}"
+        }]
+    });
+    let parsed_compact = parse_semantic_method_review(&compact_drift, source, 1, 2).expect(
+        "compact contract_drift verdict should default contract_status and behavior_status",
+    );
+    assert_eq!(parsed_compact.contract_status, "divergent");
+    assert_eq!(parsed_compact.behavior_status, "contract_drift");
+
+    let non_drift = serde_json::json!({
+        "tier": "slop",
+        "pattern": "duplicated_semantics",
+        "reason": "Duplicate helper.",
+        "simplification": "Inline helper.",
+        "change_scope": "local",
+        "behavior_status": "contract_drift",
+        "evidence": [{
+            "start_line": 2,
+            "end_line": 2,
+            "quote": "return {k.strip().lower(): v for k, v in headers.items()}"
+        }]
+    });
+    let err = parse_semantic_method_review(&non_drift, source, 1, 2).unwrap_err();
+    assert!(err.contains("invalid behavior_status: contract_drift"));
+}

@@ -993,7 +993,7 @@ async fn assert_method_reviews_resume_after_status(failure_status: u16) {
     assert!(
         completed
             .iter()
-            .all(|entry| entry["prompt_contract_version"] == "semantic-method-v30")
+            .all(|entry| entry["prompt_contract_version"] == "semantic-method-v31")
     );
     let resumed_client = Arc::new(
         LLMClient::new(cfg(&endpoint), Some("test-key".to_string())).with_max_attempt_count(1),

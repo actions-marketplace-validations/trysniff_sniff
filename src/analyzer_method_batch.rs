@@ -87,6 +87,7 @@ Allowed finding patterns: {}.\n\
 For Clean: return method_key, tier=`clean`, and one concise reason.\n\
 For Unresolved: return method_key, tier=`unresolved`, one concise reason, and a non-empty missing_evidence array naming only the exact unavailable evidence.\n\
 For Slop or Kinda Slop: return method_key, tier (`slop` or `kinda_slop`), pattern, reason, simplification (concrete behavior-preserving replacement), change_scope (`local`, `signature`, or `whole_method`), and evidence (non-empty array of {{start_line, end_line, quote}} copied verbatim from that method's unprefixed source).\n\
+For dossier-evidenced Contract Drift: set pattern=`contract_drift`, contract_status=`divergent`, behavior_status=`contract_drift`, change_scope=`local`, name the drifted sibling file/method and concrete guard or rule divergence in reason, and state how to reconcile with the canonical sibling in simplification.\n\
 Scope fields to the exact cited machinery. Never call deletion of an exported/public method behavior-preserving when external consumers cannot be resolved. Verify that the array has exactly {count} entries and every expected key appears once.",
         expected_method_keys(count),
         crate::product_contract::SLOP_PATTERN_PROMPT_LIST,

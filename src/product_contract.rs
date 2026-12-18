@@ -17,7 +17,7 @@ pub const PRODUCT_NON_GOALS: &[&str] = &[
     "pull request review",
 ];
 
-pub const SLOP_PATTERN_PROMPT_LIST: &str = "residual_machinery, duplicated_semantics, parallel_reinvention, ceremonial_logic, needless_indirection, speculative_defense, band_aid_control_flow, contract_fog, test_mirroring, test_subversion, fictional_integration, abandoned_compatibility, responsibility_fragmentation, misleading_completion, unnecessary_state_complexity, and other";
+pub const SLOP_PATTERN_PROMPT_LIST: &str = "residual_machinery, duplicated_semantics, parallel_reinvention, ceremonial_logic, needless_indirection, speculative_defense, band_aid_control_flow, contract_fog, contract_drift, test_mirroring, test_subversion, fictional_integration, abandoned_compatibility, responsibility_fragmentation, misleading_completion, unnecessary_state_complexity, and other";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +31,7 @@ pub enum SlopPattern {
     SpeculativeDefense,
     BandAidControlFlow,
     ContractFog,
+    ContractDrift,
     TestMirroring,
     TestSubversion,
     FictionalIntegration,
@@ -51,6 +52,7 @@ impl SlopPattern {
         Self::SpeculativeDefense,
         Self::BandAidControlFlow,
         Self::ContractFog,
+        Self::ContractDrift,
         Self::TestMirroring,
         Self::TestSubversion,
         Self::FictionalIntegration,
@@ -76,6 +78,7 @@ impl SlopPattern {
             Self::SpeculativeDefense => "speculative_defense",
             Self::BandAidControlFlow => "band_aid_control_flow",
             Self::ContractFog => "contract_fog",
+            Self::ContractDrift => "contract_drift",
             Self::TestMirroring => "test_mirroring",
             Self::TestSubversion => "test_subversion",
             Self::FictionalIntegration => "fictional_integration",
@@ -98,6 +101,7 @@ impl SlopPattern {
             Self::SpeculativeDefense => "speculative defensive machinery",
             Self::BandAidControlFlow => "band-aid control flow",
             Self::ContractFog => "contract fog",
+            Self::ContractDrift => "cross-file contract drift",
             Self::TestMirroring => "test mirrors implementation",
             Self::TestSubversion => "test subversion",
             Self::FictionalIntegration => "fictional integration",
@@ -111,6 +115,10 @@ impl SlopPattern {
 
     pub fn is_finding(self) -> bool {
         self != Self::None
+    }
+
+    pub fn is_contract_drift(self) -> bool {
+        self == Self::ContractDrift
     }
 
     pub fn is_valid_for(self, tier: FindingTier) -> bool {

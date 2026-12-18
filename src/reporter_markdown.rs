@@ -21,6 +21,7 @@ pub(super) fn write_markdown_report(
     if method_verdicts.is_empty() && run_report.stats.method_reviews_expected == 0 {
         render_file_only_findings(run_report, &mut md_lines);
     } else {
+        render_contract_drift_cases(&run_report.slop_cases, &mut md_lines);
         render_case_tier(
             &run_report.slop_cases,
             FindingTier::Slop,
@@ -170,6 +171,29 @@ fn validate_case_report_contract(run_report: &RunReport) -> Result<(), String> {
     Ok(())
 }
 
+fn render_contract_drift_cases(cases: &[crate::slop_cases::SlopCase], md_lines: &mut Vec<String>) {
+    let matching = cases
+        .iter()
+        .filter(|case| {
+            matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
+                && case.pattern.is_contract_drift()
+        })
+        .collect::<Vec<_>>();
+    if matching.is_empty() {
+        return;
+    }
+
+    md_lines.push("## Cross-File Contract Drift (Advisory)".to_string());
+    md_lines.push(String::new());
+    md_lines.push(
+        "_Compiler/AST structural-twin analysis detected cross-file guard or behavioral divergence across sibling implementations. Confirm which sibling is canonical before reconciling._".to_string(),
+    );
+    md_lines.push(String::new());
+    for case in matching {
+        render_case(case, md_lines);
+    }
+}
+
 fn render_case_tier(
     cases: &[crate::slop_cases::SlopCase],
     tier: FindingTier,
@@ -177,8 +201,11 @@ fn render_case_tier(
     note: Option<&str>,
     md_lines: &mut Vec<String>,
 ) {
-    let matching = cases.iter().filter(|case| case.tier == tier);
-    if !cases.iter().any(|case| case.tier == tier) {
+    let matching = cases
+        .iter()
+        .filter(|case| case.tier == tier && !case.pattern.is_contract_drift())
+        .collect::<Vec<_>>();
+    if matching.is_empty() {
         return;
     }
 
@@ -935,5 +962,59 @@ mod tests {
         assert!(!md.contains("## Slop Findings"));
         assert!(!md.contains("## Unresolved Reviews"));
         assert!(!md.contains("## Unresolved Case Reviews"));
+    }
+
+    #[test]
+    fn contract_drift_renders_in_dedicated_top_section_without_duplicating_in_slop() {
+        let report = RunReport {
+            file_verdicts: vec![],
+            static_flags: vec![],
+            llm_verdicts: vec![method_verdict(FindingTier::Slop)],
+            method_review_records: vec![],
+            slop_cases: vec![SlopCase {
+                case_id: "unit-drift".to_string(),
+                tier: FindingTier::Slop,
+                pattern: SlopPattern::ContractDrift,
+                mechanism: "Missing `if not name:` guard compared with ingress._normalize_headers."
+                    .to_string(),
+                intent: "Normalize HTTP header names.".to_string(),
+                evidence: vec![crate::slop_cases::CaseEvidence {
+                    unit_id: "unit-drift".to_string(),
+                    file_path: "src/webhook_parsing.py".to_string(),
+                    method_name: "_normalize_headers".to_string(),
+                    start_line: 22,
+                    end_line: 25,
+                    quote: "return {k.strip().lower(): v for k, v in headers.items()}".to_string(),
+                }],
+                affected_units: vec!["unit-drift".to_string()],
+                contract_boundary: "Reconciling sibling implementations requires confirming canonical behavior.".to_string(),
+                counterfactual: "Share canonical header normalizer with ingress._normalize_headers.".to_string(),
+                counterfactual_edits: vec![],
+                proof_level: ProofLevel::P0SourceReasoning,
+                unresolved_assumptions: vec![
+                    "Cross-file contract drift requires human confirmation of the canonical behavior across sibling implementations; no automated patch was applied.".to_string(),
+                ],
+                provenance: vec!["counterfactual:advisory_contract_drift".to_string()],
+            }],
+            stats: RunStats {
+                files_scanned: 1,
+                methods_analyzed: 1,
+                method_reviews_expected: 1,
+                method_reviews_completed: 1,
+                ..RunStats::default()
+            },
+        };
+        let out_path = temp_report_path();
+        write_markdown_report(&report, &out_path, "$0.00").unwrap();
+        let md = fs::read_to_string(&out_path).unwrap();
+        let _ = fs::remove_file(&out_path);
+
+        assert!(md.contains("## Cross-File Contract Drift (Advisory)"));
+        assert!(md.contains("`src/webhook_parsing.py` :: `_normalize_headers`"));
+        assert!(md.contains("- **Pattern:** `contract_drift`"));
+        assert!(md.contains("**Cross-file contract drift:** 1 (advisory)"));
+        assert!(md.contains("**Slop findings:** 0 slop | 0 kinda slop"));
+        assert!(!md.contains("## Slop Findings"));
+        assert!(!md.contains("## Kinda Slop Findings"));
     }
 }

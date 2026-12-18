@@ -4,19 +4,39 @@ use crate::types::FindingTier;
 
 use super::markdown::is_rejected_by_checks;
 
-fn verdict_counts(verdicts: &[LLMVerdict], cases: &[SlopCase]) -> (usize, usize, usize, usize) {
+fn verdict_counts(
+    verdicts: &[LLMVerdict],
+    cases: &[SlopCase],
+) -> (usize, usize, usize, usize, usize) {
     let method_verdicts = verdicts
         .iter()
         .filter(|verdict| verdict.check_type == "method")
         .collect::<Vec<_>>();
+    let contract_drift_cases = cases
+        .iter()
+        .filter(|case| {
+            matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
+                && case.pattern.is_contract_drift()
+        })
+        .collect::<Vec<_>>();
+    let drift_slop = contract_drift_cases
+        .iter()
+        .filter(|case| case.tier == FindingTier::Slop)
+        .count();
+    let drift_kinda = contract_drift_cases
+        .iter()
+        .filter(|case| case.tier == FindingTier::KindaSlop)
+        .count();
     let kinda = method_verdicts
         .iter()
         .filter(|verdict| verdict.tier == FindingTier::KindaSlop)
-        .count();
+        .count()
+        .saturating_sub(drift_kinda);
     let slop = method_verdicts
         .iter()
         .filter(|verdict| verdict.tier == FindingTier::Slop)
-        .count();
+        .count()
+        .saturating_sub(drift_slop);
     let rejected_cases = cases
         .iter()
         .filter(|case| is_rejected_by_checks(case))
@@ -43,7 +63,13 @@ fn verdict_counts(verdicts: &[LLMVerdict], cases: &[SlopCase]) -> (usize, usize,
         .count();
     let unresolved = total_unresolved.saturating_sub(rejected_method_verdicts);
     let rejected = rejected_cases.len().max(rejected_method_verdicts);
-    (kinda, slop, unresolved, rejected)
+    (
+        kinda,
+        slop,
+        unresolved,
+        rejected,
+        contract_drift_cases.len(),
+    )
 }
 
 pub(super) fn append_footer(
@@ -53,7 +79,7 @@ pub(super) fn append_footer(
     cases: &[SlopCase],
     cost_str: &str,
 ) {
-    let (kinda, slop, unresolved, rejected) = verdict_counts(verdicts, cases);
+    let (kinda, slop, unresolved, rejected, contract_drift) = verdict_counts(verdicts, cases);
     let resolved_methods = s.method_reviews_completed.saturating_sub(unresolved);
     let unresolved_summary = if unresolved == 0 {
         "**Unresolved reviews:** 0".to_string()
@@ -84,6 +110,12 @@ pub(super) fn append_footer(
         format!("**Slop findings:** {} slop | {} kinda slop", slop, kinda),
         unresolved_summary,
     ]);
+    if contract_drift > 0 {
+        md_lines.push(format!(
+            "**Cross-file contract drift:** {} (advisory)",
+            contract_drift
+        ));
+    }
     if rejected > 0 {
         md_lines.push(format!("**Rejected by checks:** {}", rejected));
     }
@@ -100,18 +132,28 @@ pub(super) fn print_summary(
     cost_str: &str,
     out: Option<&str>,
 ) {
-    let (kinda, slop, unresolved, rejected) = verdict_counts(verdicts, cases);
+    let (kinda, slop, unresolved, rejected, contract_drift) = verdict_counts(verdicts, cases);
     let resolved_methods = s.method_reviews_completed.saturating_sub(unresolved);
     println!("Report written to {}", out.unwrap_or("sniff-report.md"));
+    let mut extras = Vec::new();
+    if contract_drift > 0 {
+        extras.push(format!("{contract_drift} Contract Drift (advisory)"));
+    }
     if rejected > 0 {
-        println!(
-            "Findings: {} Slop, {} Kinda Slop, {} Unresolved, {} Rejected by checks",
-            slop, kinda, unresolved, rejected
-        );
-    } else {
+        extras.push(format!("{rejected} Rejected by checks"));
+    }
+    if extras.is_empty() {
         println!(
             "Findings: {} Slop, {} Kinda Slop, {} Unresolved",
             slop, kinda, unresolved
+        );
+    } else {
+        println!(
+            "Findings: {} Slop, {} Kinda Slop, {} Unresolved, {}",
+            slop,
+            kinda,
+            unresolved,
+            extras.join(", ")
         );
     }
 

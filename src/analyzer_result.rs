@@ -205,17 +205,30 @@ pub(crate) fn parse_semantic_method_review(
     if change_scope.is_empty() {
         return Err("semantic verdict is missing non-empty change_scope".to_string());
     }
+    let is_contract_drift_finding =
+        pattern.is_contract_drift() && matches!(tier, FindingTier::Slop | FindingTier::KindaSlop);
     let contract_status = optional_string("contract_status")?.unwrap_or_else(|| match tier {
         FindingTier::Clean => "required".to_string(),
         FindingTier::Unresolved => "unknown".to_string(),
+        FindingTier::Slop | FindingTier::KindaSlop if is_contract_drift_finding => {
+            "divergent".to_string()
+        }
         FindingTier::Slop | FindingTier::KindaSlop => "unnecessary".to_string(),
     });
     let raw_behavior_status = optional_string("behavior_status")?.unwrap_or_else(|| match tier {
         FindingTier::Unresolved => "unknown".to_string(),
+        FindingTier::Slop | FindingTier::KindaSlop if is_contract_drift_finding => {
+            "contract_drift".to_string()
+        }
         FindingTier::Clean | FindingTier::Slop | FindingTier::KindaSlop => "preserved".to_string(),
     });
     let behavior_status = match (tier, raw_behavior_status.as_str()) {
         (_, "preserved" | "unknown") => raw_behavior_status,
+        (FindingTier::Slop | FindingTier::KindaSlop, "contract_drift")
+            if is_contract_drift_finding =>
+        {
+            raw_behavior_status
+        }
         // Some providers describe an unchanged Clean method as "known".
         // This is not sufficient proof for a behavior-neutral simplification.
         (FindingTier::Clean, "known") => "preserved".to_string(),
@@ -225,10 +238,11 @@ pub(crate) fn parse_semantic_method_review(
             ));
         }
     };
-    if !matches!(
+    let valid_contract_status = matches!(
         contract_status.as_str(),
         "required" | "unnecessary" | "unknown"
-    ) {
+    ) || (is_contract_drift_finding && contract_status == "divergent");
+    if !valid_contract_status {
         return Err(format!(
             "semantic verdict has invalid contract_status: {contract_status}"
         ));
@@ -273,6 +287,10 @@ pub(crate) fn parse_semantic_method_review(
         .unwrap_or_else(|| match tier {
             FindingTier::Clean => "The current method directly fulfills its contract.".to_string(),
             FindingTier::Unresolved => "The contract impact remains unknown.".to_string(),
+            FindingTier::Slop | FindingTier::KindaSlop if is_contract_drift_finding => {
+                "Reconciling the drifted sibling implementations requires confirming which behavior is canonical."
+                    .to_string()
+            }
             FindingTier::Slop | FindingTier::KindaSlop => match change_scope.as_str() {
                 "local" => {
                     "The internal simplification preserves the callable signature and contract."
@@ -293,6 +311,10 @@ pub(crate) fn parse_semantic_method_review(
                 "Callers and repository dependencies rely on this behavior.".to_string()
             }
             FindingTier::Unresolved => "Dependency impact remains unknown.".to_string(),
+            FindingTier::Slop | FindingTier::KindaSlop if is_contract_drift_finding => {
+                "Callers of the drifted sibling implementations currently observe inconsistent behavior."
+                    .to_string()
+            }
             FindingTier::Slop | FindingTier::KindaSlop => {
                 "No caller, callback, test, or contract boundary requires this machinery."
                     .to_string()
@@ -378,13 +400,30 @@ pub(crate) fn parse_semantic_method_review(
         );
     }
     if matches!(tier, FindingTier::Slop | FindingTier::KindaSlop) {
-        if contract_status != "unnecessary" {
-            return Err(
-                "non-clean semantic verdict must prove an unnecessary contract".to_string(),
-            );
-        }
-        if behavior_status != "preserved" {
-            return Err("non-clean semantic verdict must prove behavior is preserved".to_string());
+        if is_contract_drift_finding {
+            if !matches!(contract_status.as_str(), "divergent" | "unnecessary") {
+                return Err(
+                    "contract_drift verdict must report a divergent or unnecessary contract"
+                        .to_string(),
+                );
+            }
+            if !matches!(behavior_status.as_str(), "contract_drift" | "preserved") {
+                return Err(
+                    "contract_drift verdict must report behavior_status contract_drift or preserved"
+                        .to_string(),
+                );
+            }
+        } else {
+            if contract_status != "unnecessary" {
+                return Err(
+                    "non-clean semantic verdict must prove an unnecessary contract".to_string(),
+                );
+            }
+            if behavior_status != "preserved" {
+                return Err(
+                    "non-clean semantic verdict must prove behavior is preserved".to_string(),
+                );
+            }
         }
         if !missing_evidence.is_empty() {
             return Err(
