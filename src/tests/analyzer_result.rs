@@ -766,3 +766,38 @@ fn compact_primary_clean_and_slop_reviews_parse_without_14_field_wall() {
     assert_eq!(parsed_slop.contract_status, "unnecessary");
     assert_eq!(parsed_slop.behavior_status, "preserved");
 }
+
+#[test]
+fn whole_method_deletion_accepts_named_callable_without_generic_noun() {
+    let source = "function removeDirectoryWatcher(dirPath: Path) {\n  dirWatcher.refCount--;\n}\n";
+    let named = serde_json::json!({
+        "tier": "kinda_slop",
+        "pattern": "needless_indirection",
+        "reason": "Single-use wrapper around refCount decrement.",
+        "simplification": "Delete removeDirectoryWatcher and decrement refCount directly.",
+        "change_scope": "whole_method",
+        "evidence": [{
+            "start_line": 1,
+            "end_line": 3,
+            "quote": "dirWatcher.refCount--;"
+        }]
+    });
+    let parsed = parse_semantic_method_review(&named, source, 1, 3)
+        .expect("naming the declared callable should satisfy whole_method deletion check");
+    assert_eq!(parsed.change_scope, "whole_method");
+
+    let local_only = serde_json::json!({
+        "tier": "kinda_slop",
+        "pattern": "duplicated_semantics",
+        "reason": "Redundant cleanup.",
+        "simplification": "Remove the redundant clearTimeout call in catch.",
+        "change_scope": "whole_method",
+        "evidence": [{
+            "start_line": 2,
+            "end_line": 2,
+            "quote": "dirWatcher.refCount--;"
+        }]
+    });
+    let err = parse_semantic_method_review(&local_only, source, 1, 3).unwrap_err();
+    assert!(err.contains("whole_method change_scope is valid only"));
+}

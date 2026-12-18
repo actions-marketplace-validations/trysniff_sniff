@@ -1212,3 +1212,214 @@ fn dossier_imports_are_sorted_deterministically_and_surface_test_only_exports() 
 
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn unused_parameter_observation_covers_languages_without_false_positives() {
+    let make_method =
+        |language: &str, file_path: &str, name: &str, source: &str, params: usize| MethodRecord {
+            name: name.to_string(),
+            file_path: file_path.to_string(),
+            source: source.to_string(),
+            loc: source.lines().count(),
+            param_count: params,
+            start_line: 1,
+            end_line: source.lines().count(),
+            is_exported: true,
+            language: language.to_string(),
+            nesting_depth: 0,
+            references: Vec::new(),
+            real_ref_count: 0,
+        };
+
+    let py_unused = make_method(
+        "python",
+        "src/planning.py",
+        "verify_release_candidate",
+        "def verify_release_candidate(*, client, list_tags_fn, _unused_hint=None):\n    return client.list_tags()\n",
+        3,
+    );
+    let py_file = FileRecord {
+        file_path: py_unused.file_path.clone(),
+        source: py_unused.source.clone(),
+        language: "python".to_string(),
+        methods: vec![py_unused.clone()],
+    };
+    let graph = SymbolGraph::new(".");
+    let py_dossier = build_method_dossier(
+        &py_file,
+        &py_unused,
+        &graph,
+        std::slice::from_ref(&py_file),
+        vec![],
+    );
+    assert!(
+        py_dossier.context.contains(
+            "unused parameter observation: parameter(s) never referenced in the method body: list_tags_fn"
+        ),
+        "expected list_tags_fn unused parameter observation:\n{}",
+        py_dossier.context
+    );
+    assert!(
+        !py_dossier.context.contains("_unused_hint"),
+        "_unused_hint must be skipped:\n{}",
+        py_dossier.context
+    );
+
+    for stub_source in [
+        "@overload\ndef f(x: int) -> int:\n    ...\n",
+        "def f(x: int) -> int:\n    raise NotImplementedError\n",
+        "def f(x: int):\n    return locals()\n",
+    ] {
+        let m = make_method("python", "src/stubs.py", "f", stub_source, 1);
+        let f = FileRecord {
+            file_path: m.file_path.clone(),
+            source: m.source.clone(),
+            language: "python".to_string(),
+            methods: vec![m.clone()],
+        };
+        let d = build_method_dossier(&f, &m, &graph, std::slice::from_ref(&f), vec![]);
+        assert!(
+            !d.context.contains("unused parameter observation:"),
+            "stub/dynamic Python function should not emit unused param observation:\n{}",
+            d.context
+        );
+    }
+
+    let ts_unused = make_method(
+        "typescript",
+        "src/routes/registry.ts",
+        "handleRegistryMutationRoutes",
+        "export async function handleRegistryMutationRoutes({ request, env, ctx, _skip }: Params) {\n  return env.handle(request);\n}\n",
+        1,
+    );
+    let ts_file = FileRecord {
+        file_path: ts_unused.file_path.clone(),
+        source: ts_unused.source.clone(),
+        language: "typescript".to_string(),
+        methods: vec![ts_unused.clone()],
+    };
+    let ts_dossier = build_method_dossier(
+        &ts_file,
+        &ts_unused,
+        &graph,
+        std::slice::from_ref(&ts_file),
+        vec![],
+    );
+    assert!(
+        ts_dossier.context.contains(
+            "unused parameter observation: parameter(s) never referenced in the method body: ctx"
+        ),
+        "expected destructured ctx unused param observation:\n{}",
+        ts_dossier.context
+    );
+
+    let ts_ctor = make_method(
+        "typescript",
+        "src/service.ts",
+        "constructor",
+        "constructor(private readonly client: Client, timeoutMs: number) {\n  this.timeout = timeoutMs;\n}\n",
+        2,
+    );
+    let ts_ctor_file = FileRecord {
+        file_path: ts_ctor.file_path.clone(),
+        source: ts_ctor.source.clone(),
+        language: "typescript".to_string(),
+        methods: vec![ts_ctor.clone()],
+    };
+    let ts_ctor_dossier = build_method_dossier(
+        &ts_ctor_file,
+        &ts_ctor,
+        &graph,
+        std::slice::from_ref(&ts_ctor_file),
+        vec![],
+    );
+    assert!(
+        !ts_ctor_dossier
+            .context
+            .contains("unused parameter observation:"),
+        "TS parameter properties must not be flagged as unused:\n{}",
+        ts_ctor_dossier.context
+    );
+
+    let rs_unused = make_method(
+        "rust",
+        "src/lib.rs",
+        "compute",
+        "pub fn compute(&self, active: i32, stale: i32, _ignored: i32) -> i32 {\n    active + 1\n}\n",
+        4,
+    );
+    let rs_file = FileRecord {
+        file_path: rs_unused.file_path.clone(),
+        source: rs_unused.source.clone(),
+        language: "rust".to_string(),
+        methods: vec![rs_unused.clone()],
+    };
+    let rs_dossier = build_method_dossier(
+        &rs_file,
+        &rs_unused,
+        &graph,
+        std::slice::from_ref(&rs_file),
+        vec![],
+    );
+    assert!(
+        rs_dossier.context.contains(
+            "unused parameter observation: parameter(s) never referenced in the method body: stale"
+        ),
+        "expected Rust unused param `stale`:\n{}",
+        rs_dossier.context
+    );
+
+    let go_unused = make_method(
+        "go",
+        "pkg/run.go",
+        "Run",
+        "func (s *Svc) Run(ctx, stale string, _ int) string {\n    return ctx\n}\n",
+        3,
+    );
+    let go_file = FileRecord {
+        file_path: go_unused.file_path.clone(),
+        source: go_unused.source.clone(),
+        language: "go".to_string(),
+        methods: vec![go_unused.clone()],
+    };
+    let go_dossier = build_method_dossier(
+        &go_file,
+        &go_unused,
+        &graph,
+        std::slice::from_ref(&go_file),
+        vec![],
+    );
+    assert!(
+        go_dossier.context.contains(
+            "unused parameter observation: parameter(s) never referenced in the method body: stale"
+        ),
+        "expected Go unused param `stale`:\n{}",
+        go_dossier.context
+    );
+
+    let kt_override = make_method(
+        "kotlin",
+        "src/Main.kt",
+        "handle",
+        "override fun handle(unused: String): Int {\n    return 1\n}\n",
+        1,
+    );
+    let kt_file = FileRecord {
+        file_path: kt_override.file_path.clone(),
+        source: kt_override.source.clone(),
+        language: "kotlin".to_string(),
+        methods: vec![kt_override.clone()],
+    };
+    let kt_dossier = build_method_dossier(
+        &kt_file,
+        &kt_override,
+        &graph,
+        std::slice::from_ref(&kt_file),
+        vec![],
+    );
+    assert!(
+        !kt_dossier.context.contains("unused parameter observation:"),
+        "Kotlin override must not be flagged as unused:\n{}",
+        kt_dossier.context
+    );
+}

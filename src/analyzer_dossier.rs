@@ -1050,11 +1050,14 @@ use repository::*;
 
 #[path = "analyzer_dossier_proofs.rs"]
 mod proofs;
+#[path = "analyzer_dossier_unused_params.rs"]
+mod unused_params;
 pub(super) use proofs::{
     duplicated_branch_construct, python_parameter_discard_block,
     rejected_non_exhaustive_duplicate_branch,
 };
 use proofs::{is_lexical_call_site, python_stale_discard_signature_proof};
+use unused_params::unused_method_parameters;
 
 fn git_history(graph: &SymbolGraph, file_path: &str, method_name: &str) -> (String, bool) {
     git_history_from_root(&graph.project_root, file_path, method_name)
