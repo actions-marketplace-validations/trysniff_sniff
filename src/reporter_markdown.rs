@@ -171,8 +171,51 @@ fn validate_case_report_contract(run_report: &RunReport) -> Result<(), String> {
     Ok(())
 }
 
+fn case_rank_key(
+    case: &crate::slop_cases::SlopCase,
+) -> (
+    bool,
+    std::cmp::Reverse<crate::slop_cases::ProofLevel>,
+    u8,
+    std::cmp::Reverse<usize>,
+    &str,
+    usize,
+    &str,
+    &str,
+) {
+    let is_verified = case.proof_level > crate::slop_cases::ProofLevel::P0SourceReasoning
+        && !case.counterfactual_edits.is_empty();
+    let tier_rank = match case.tier {
+        FindingTier::Slop => 0,
+        FindingTier::KindaSlop => 1,
+        FindingTier::Unresolved => 2,
+        FindingTier::Clean => 3,
+    };
+    let (file_path, start_line, method_name) = case
+        .evidence
+        .first()
+        .map(|ev| {
+            (
+                ev.file_path.as_str(),
+                ev.start_line,
+                ev.method_name.as_str(),
+            )
+        })
+        .unwrap_or(("", usize::MAX, ""));
+    (
+        !is_verified,
+        std::cmp::Reverse(case.proof_level),
+        tier_rank,
+        std::cmp::Reverse(case.affected_units.len()),
+        file_path,
+        start_line,
+        method_name,
+        case.case_id.as_str(),
+    )
+}
+
 fn render_contract_drift_cases(cases: &[crate::slop_cases::SlopCase], md_lines: &mut Vec<String>) {
-    let matching = cases
+    let mut matching = cases
         .iter()
         .filter(|case| {
             matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
@@ -182,6 +225,7 @@ fn render_contract_drift_cases(cases: &[crate::slop_cases::SlopCase], md_lines: 
     if matching.is_empty() {
         return;
     }
+    matching.sort_by_key(|case| case_rank_key(case));
 
     md_lines.push("## Cross-File Contract Drift (Advisory)".to_string());
     md_lines.push(String::new());
@@ -201,13 +245,14 @@ fn render_case_tier(
     note: Option<&str>,
     md_lines: &mut Vec<String>,
 ) {
-    let matching = cases
+    let mut matching = cases
         .iter()
         .filter(|case| case.tier == tier && !case.pattern.is_contract_drift())
         .collect::<Vec<_>>();
     if matching.is_empty() {
         return;
     }
+    matching.sort_by_key(|case| case_rank_key(case));
 
     md_lines.push(format!("## {heading}"));
     md_lines.push(String::new());
@@ -220,6 +265,29 @@ fn render_case_tier(
     }
 }
 
+fn clean_case_mechanism(mechanism: &str) -> String {
+    let mut cleaned = mechanism.trim();
+    for marker in [
+        " Simplification:",
+        " Contract impact:",
+        " Dependency proof:",
+        " Necessity proof:",
+    ] {
+        if let Some((head, _)) = cleaned.split_once(marker) {
+            cleaned = head.trim();
+        }
+    }
+    cleaned.to_string()
+}
+
+fn human_unit_label(unit_id: &str, evidence: &[crate::slop_cases::CaseEvidence]) -> String {
+    evidence
+        .iter()
+        .find(|ev| ev.unit_id == unit_id)
+        .map(|ev| format!("`{}` :: `{}`", ev.file_path, ev.method_name))
+        .unwrap_or_else(|| format!("`{unit_id}`"))
+}
+
 fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
     let title = if case.affected_units.len() == 1 {
         case.evidence
@@ -227,7 +295,16 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
             .map(|evidence| format!("`{}` :: `{}`", evidence.file_path, evidence.method_name))
             .unwrap_or_else(|| format!("`{}`", case.case_id))
     } else {
-        format!("`{}`", case.case_id)
+        let labels = case
+            .affected_units
+            .iter()
+            .map(|unit| human_unit_label(unit, &case.evidence))
+            .collect::<Vec<_>>();
+        if labels.is_empty() {
+            format!("`{}`", case.case_id)
+        } else {
+            labels.join(" + ")
+        }
     };
     md_lines.push(format!("### {title}"));
     md_lines.push(String::new());
@@ -241,23 +318,28 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
         "Advisory — manual verification needed (`P0 source reasoning`)".to_string()
     };
     md_lines.push(format!("- **Verification:** {verification_status}"));
-    md_lines.push(format!("- **Proof level:** `{}`", case.proof_level.label()));
     if let Some(evidence) = case.evidence.first() {
         md_lines.push(format!(
             "- **Lines:** `{}-{}`",
             evidence.start_line, evidence.end_line
         ));
     }
-    md_lines.push(format!("- **Mechanism:** {}", case.mechanism));
-    md_lines.push(format!("- **Intent:** {}", case.intent));
-    md_lines.push(format!(
-        "- **Affected methods:** {}",
-        case.affected_units
-            .iter()
-            .map(|unit| format!("`{unit}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
+    let mechanism = clean_case_mechanism(&case.mechanism);
+    md_lines.push(format!("- **Mechanism:** {mechanism}"));
+    let intent = case.intent.trim();
+    if !intent.is_empty() && intent != mechanism && !mechanism.contains(intent) {
+        md_lines.push(format!("- **Intent:** {intent}"));
+    }
+    if case.affected_units.len() > 1 {
+        md_lines.push(format!(
+            "- **Affected methods:** {}",
+            case.affected_units
+                .iter()
+                .map(|unit| human_unit_label(unit, &case.evidence))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     md_lines.push(format!(
         "- **Contract boundary:** {}",
         case.contract_boundary
@@ -284,8 +366,8 @@ fn render_case(case: &crate::slop_cases::SlopCase, md_lines: &mut Vec<String>) {
     md_lines.push("- **Exact evidence:**".to_string());
     for evidence in &case.evidence {
         md_lines.push(format!(
-            "  - `{}` lines `{}-{}`:",
-            evidence.unit_id, evidence.start_line, evidence.end_line
+            "  - `{}` :: `{}` lines `{}-{}`:",
+            evidence.file_path, evidence.method_name, evidence.start_line, evidence.end_line
         ));
         md_lines.push("    ```text".to_string());
         md_lines.push(format!("    {}", evidence.quote));
@@ -343,9 +425,21 @@ fn render_unresolved_synthesis_cases(run_report: &RunReport, md_lines: &mut Vec<
     );
     md_lines.push(String::new());
     for case in cases {
+        let label = case
+            .evidence
+            .first()
+            .map(|evidence| {
+                format!(
+                    "`{}` :: `{}` (lines `{}-{}`)",
+                    evidence.file_path,
+                    evidence.method_name,
+                    evidence.start_line,
+                    evidence.end_line
+                )
+            })
+            .unwrap_or_else(|| format!("`{}`", case.case_id));
         md_lines.push(format!(
-            "- `{}`: {}",
-            case.case_id,
+            "- {label}: {}",
             case.unresolved_assumptions.join("; ")
         ));
     }
@@ -1016,5 +1110,106 @@ mod tests {
         assert!(md.contains("**Slop findings:** 0 slop | 0 kinda slop"));
         assert!(!md.contains("## Slop Findings"));
         assert!(!md.contains("## Kinda Slop Findings"));
+    }
+
+    #[test]
+    fn teardown_report_deduplicates_prose_hides_raw_unit_hashes_and_ranks_verified_first() {
+        let sha_a = "a0773b7ac453150a365f3e8fbb699166848474cc2ea720b9717649ceb13144db";
+        let sha_b = "b1884c8bd564261b47604f9acc700277959585dd3fb831ca828750dfc24255ec";
+        let advisory = SlopCase {
+            case_id: sha_a.to_string(),
+            tier: FindingTier::Slop,
+            pattern: SlopPattern::ResidualMachinery,
+            mechanism: "residual machinery: dead helper with zero callers. Simplification: Delete dead_helper. Contract impact: Preserves callers. Dependency proof: None. Necessity proof: dead helper with zero callers.".to_string(),
+            intent: "residual machinery: dead helper with zero callers.".to_string(),
+            evidence: vec![crate::slop_cases::CaseEvidence {
+                unit_id: sha_a.to_string(),
+                file_path: "src/a.py".to_string(),
+                method_name: "dead_helper".to_string(),
+                start_line: 10,
+                end_line: 12,
+                quote: "def dead_helper(): pass".to_string(),
+            }],
+            affected_units: vec![sha_a.to_string()],
+            contract_boundary: "Preserves callers.".to_string(),
+            counterfactual: "Delete dead_helper.".to_string(),
+            counterfactual_edits: vec![],
+            proof_level: ProofLevel::P0SourceReasoning,
+            unresolved_assumptions: vec![],
+            provenance: vec!["method:src/a.py:dead_helper:10-12".to_string()],
+        };
+        let verified = SlopCase {
+            case_id: sha_b.to_string(),
+            tier: FindingTier::Slop,
+            pattern: SlopPattern::CeremonialLogic,
+            mechanism: "ceremonial logic: redundant wrapper.".to_string(),
+            intent: "Return value directly.".to_string(),
+            evidence: vec![crate::slop_cases::CaseEvidence {
+                unit_id: sha_b.to_string(),
+                file_path: "src/z.py".to_string(),
+                method_name: "wrap".to_string(),
+                start_line: 1,
+                end_line: 2,
+                quote: "return value".to_string(),
+            }],
+            affected_units: vec![sha_b.to_string()],
+            contract_boundary: "Signature unchanged.".to_string(),
+            counterfactual: "Inline wrapper.".to_string(),
+            counterfactual_edits: vec![crate::slop_cases::CounterfactualEdit {
+                file_path: "src/z.py".to_string(),
+                start_line: 1,
+                end_line: 2,
+                replacement: "return value".to_string(),
+            }],
+            proof_level: ProofLevel::P3SurfaceValidated,
+            unresolved_assumptions: vec![],
+            provenance: vec!["counterfactual:surface_validated".to_string()],
+        };
+        let mut md_lines = Vec::new();
+        render_case_tier(
+            &[advisory, verified],
+            FindingTier::Slop,
+            "Slop Findings",
+            None,
+            &mut md_lines,
+        );
+        let md = md_lines.join("\n");
+
+        // Verified edit must be ranked ahead of Advisory even though `src/z.py` sorts after `src/a.py`.
+        let verified_pos = md.find("`src/z.py` :: `wrap`").expect("verified heading");
+        let advisory_pos = md
+            .find("`src/a.py` :: `dead_helper`")
+            .expect("advisory heading");
+        assert!(
+            verified_pos < advisory_pos,
+            "verified findings must rank ahead of advisory findings:\n{md}"
+        );
+        // No raw SHA-256 unit hashes in output.
+        assert!(
+            !md.contains(sha_a),
+            "raw SHA hash leaked into report:\n{md}"
+        );
+        assert!(
+            !md.contains(sha_b),
+            "raw SHA hash leaked into report:\n{md}"
+        );
+        // Redundant embedded proof suffixes stripped from Mechanism, duplicate Intent omitted,
+        // and distinct Intent preserved on the second case.
+        assert!(
+            !md.contains("Necessity proof:"),
+            "embedded Necessity proof should not repeat in Mechanism:\n{md}"
+        );
+        assert!(
+            !md.contains("**Intent:** residual machinery:"),
+            "duplicate Intent matching Mechanism should be omitted:\n{md}"
+        );
+        assert!(
+            md.contains("**Intent:** Return value directly."),
+            "distinct Intent should be preserved:\n{md}"
+        );
+        assert!(
+            !md.contains("**Proof level:**"),
+            "Proof level is already shown inside Verification:\n{md}"
+        );
     }
 }
