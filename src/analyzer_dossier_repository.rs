@@ -791,6 +791,13 @@ pub(super) fn render_repository_facts(
             "closed-world stale discarded-parameter signature proof: not established".to_string()
         }
     });
+    let unused_parameters = unused_method_parameters(method);
+    if !unused_parameters.is_empty() {
+        facts.push(format!(
+            "unused parameter observation: parameter(s) never referenced in the method body: {} (verify whether an interface, override, callback, or public caller contract requires keeping them before recommending removal)",
+            unused_parameters.join(", ")
+        ));
+    }
 
     RepositoryFacts {
         rendered: facts.join("\n"),

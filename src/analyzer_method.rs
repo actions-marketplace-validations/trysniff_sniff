@@ -124,7 +124,10 @@ fn caller_method_label(snippet: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-fn exact_call_expression(reference: &Reference) -> Option<String> {
+fn exact_call_expression_with_context(
+    reference: &Reference,
+    context_lines: usize,
+) -> Option<String> {
     let numbered_lines = reference
         .snippet
         .lines()
@@ -136,11 +139,11 @@ fn exact_call_expression(reference: &Reference) -> Option<String> {
     let start = numbered_lines
         .iter()
         .position(|(line, _)| *line == reference.line)?;
-    let mut expression = Vec::new();
+    let mut expr_end = start;
     let mut balance = 0isize;
     let mut saw_open = false;
-    for (_, source) in numbered_lines.into_iter().skip(start) {
-        expression.push(source.to_string());
+    for (offset, (_, source)) in numbered_lines.iter().enumerate().skip(start) {
+        expr_end = offset;
         let opens = source.chars().filter(|character| *character == '(').count() as isize;
         let closes = source.chars().filter(|character| *character == ')').count() as isize;
         saw_open |= opens > 0;
@@ -149,7 +152,23 @@ fn exact_call_expression(reference: &Reference) -> Option<String> {
             break;
         }
     }
-    (!expression.is_empty()).then(|| expression.join("\n"))
+    let window_start = start.saturating_sub(context_lines);
+    let window_end = (expr_end + context_lines).min(numbered_lines.len().saturating_sub(1));
+    let lines = numbered_lines[window_start..=window_end]
+        .iter()
+        .map(|(line_no, source)| {
+            if context_lines > 0 {
+                format!("{line_no} | {source}")
+            } else {
+                (*source).to_string()
+            }
+        })
+        .collect::<Vec<_>>();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn exact_call_expression(reference: &Reference) -> Option<String> {
+    exact_call_expression_with_context(reference, 0)
 }
 
 fn representative_reference_indices(count: usize) -> Vec<usize> {
@@ -166,9 +185,16 @@ fn normalized_reference_path(path: &str) -> String {
     path.replace('\\', "/").to_lowercase()
 }
 
-fn compact_authoritative_reference(index: usize, reference: &Reference) -> String {
+const SINGLE_CALLER_CONTEXT_LIMIT: usize = 1;
+const SINGLE_CALLER_SURROUNDING_LINES: usize = 2;
+
+fn compact_authoritative_reference(
+    index: usize,
+    reference: &Reference,
+    surrounding_lines: usize,
+) -> String {
     let caller = caller_method_label(&reference.snippet).unwrap_or("Caller Method: unavailable");
-    let expression = exact_call_expression(reference)
+    let expression = exact_call_expression_with_context(reference, surrounding_lines)
         .unwrap_or_else(|| "[exact call expression unavailable]".to_string());
     format!(
         "{}. {}:{}\n{}\n{}\n---\n",
@@ -189,12 +215,17 @@ fn render_reference_context_with_authoritative_files(
     }
 
     if references.len() <= FULL_CALLER_CONTEXT_LIMIT {
+        let surrounding_lines = if references.len() <= SINGLE_CALLER_CONTEXT_LIMIT {
+            SINGLE_CALLER_SURROUNDING_LINES
+        } else {
+            0
+        };
         return references
             .iter()
             .enumerate()
             .map(|(index, reference)| {
                 if authoritative_files.contains(&normalized_reference_path(&reference.file_path)) {
-                    compact_authoritative_reference(index, reference)
+                    compact_authoritative_reference(index, reference, surrounding_lines)
                 } else {
                     full_reference_entry(index, reference)
                 }
@@ -724,18 +755,38 @@ pub(super) fn enforce_boundary_requirements(
 }
 
 pub(super) fn enforce_exported_change_scope(
-    review: SemanticMethodReview,
+    mut review: SemanticMethodReview,
     has_repository_external_visibility: bool,
     repository_private_unused_candidate: bool,
     compiler_returned_surface: bool,
 ) -> SemanticMethodReview {
-    let changes_public_contract =
-        matches!(review.change_scope.as_str(), "signature" | "whole_method");
-    if !matches!(review.tier, FindingTier::Slop | FindingTier::KindaSlop)
-        || !changes_public_contract
-        || !(compiler_returned_surface
-            || has_repository_external_visibility && !repository_private_unused_candidate)
-    {
+    if !matches!(review.tier, FindingTier::Slop | FindingTier::KindaSlop) {
+        return review;
+    }
+    let exposed_surface = compiler_returned_surface
+        || (has_repository_external_visibility && !repository_private_unused_candidate);
+    if !exposed_surface {
+        return review;
+    }
+
+    // Exported/public signature findings (such as unused parameters on a non-private
+    // callable) remain actionable Advisory candidates with an explicit caller caveat
+    // rather than being erased into Unresolved.
+    if review.change_scope == "signature" && !compiler_returned_surface {
+        let caveat = "Exported/public callable signature: verify external consumers and update all repository call sites before changing parameters.";
+        if !review.contract_impact.contains(caveat) {
+            if review.contract_impact.trim().is_empty() {
+                review.contract_impact = caveat.to_string();
+            } else {
+                review.contract_impact = format!("{} {caveat}", review.contract_impact.trim_end());
+            }
+        }
+        return review;
+    }
+
+    let blocks_surface_change = review.change_scope == "whole_method"
+        || (compiler_returned_surface && review.change_scope == "signature");
+    if !blocks_surface_change {
         return review;
     }
 

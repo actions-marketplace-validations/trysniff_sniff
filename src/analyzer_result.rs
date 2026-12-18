@@ -349,9 +349,10 @@ pub(crate) fn parse_semantic_method_review(
             "non-clean semantic verdict has invalid change_scope: {change_scope}"
         ));
     }
+    let declared_callable_name = declared_callable_name_at(source, method_start_line);
     if matches!(tier, FindingTier::Slop | FindingTier::KindaSlop)
         && change_scope == "whole_method"
-        && !describes_callable_deletion(&simplification)
+        && !describes_callable_deletion(&simplification, declared_callable_name.as_deref())
     {
         return Err(
             "whole_method change_scope is valid only when the simplification deletes the callable"
@@ -665,12 +666,41 @@ fn proof_is_placeholder(value: &str) -> bool {
         )
 }
 
-fn describes_callable_deletion(value: &str) -> bool {
+fn declared_callable_name_at(source: &str, method_start_line: usize) -> Option<String> {
+    let line = source
+        .lines()
+        .nth(method_start_line.saturating_sub(1))?
+        .trim();
+    for keyword in ["def ", "function ", "fn ", "func ", "fun "] {
+        if let Some((_, rest)) = line.split_once(keyword) {
+            let rest = rest.trim_start();
+            // Skip Go method receiver `(r *T) Name(...)`.
+            let rest = if keyword == "func " && rest.starts_with('(') {
+                rest.split_once(')')
+                    .map_or(rest, |(_, after)| after)
+                    .trim_start()
+            } else {
+                rest
+            };
+            let ident: String = rest
+                .chars()
+                .take_while(|ch| *ch == '_' || ch.is_ascii_alphanumeric())
+                .collect();
+            if !ident.is_empty() {
+                return Some(ident);
+            }
+        }
+    }
+    None
+}
+
+fn describes_callable_deletion(value: &str, declared_name: Option<&str>) -> bool {
     let normalized = value.to_lowercase();
-    let mentions_delete_and_target = ["delete", "remove", "drop", "eliminate", "inline"]
+    let has_delete_verb = ["delete", "remove", "drop", "eliminate", "inline"]
         .iter()
-        .any(|verb| normalized.contains(verb))
-        && [
+        .any(|verb| normalized.contains(verb));
+    let mentions_delete_and_target = has_delete_verb
+        && ([
             "method",
             "function",
             "callable",
@@ -685,7 +715,9 @@ fn describes_callable_deletion(value: &str) -> bool {
             "call-site",
         ]
         .iter()
-        .any(|noun| normalized.contains(noun));
+        .any(|noun| normalized.contains(noun))
+            || declared_name
+                .is_some_and(|name| !name.is_empty() && normalized.contains(&name.to_lowercase())));
     let mentions_direct_callee_replacement =
         normalized.contains("directly") && normalized.contains("caller");
     mentions_delete_and_target || mentions_direct_callee_replacement

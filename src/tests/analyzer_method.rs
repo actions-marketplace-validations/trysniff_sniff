@@ -312,10 +312,29 @@ fn exported_whole_method_removal_becomes_unresolved() {
         super::enforce_exported_change_scope(local_edit, false, false, true).tier,
         crate::types::FindingTier::Slop,
     );
-    let public_review = super::enforce_exported_change_scope(review, true, false, false);
+    let public_review = super::enforce_exported_change_scope(review.clone(), true, false, false);
     assert_eq!(public_review.tier, crate::types::FindingTier::Unresolved);
     assert_eq!(public_review.change_scope, "none");
     assert!(public_review.missing_evidence[0].contains("external consumers"));
+
+    let mut signature_edit = review;
+    signature_edit.change_scope = "signature".to_string();
+    signature_edit.simplification = "Remove the unused list_tags_fn parameter.".to_string();
+    let public_signature =
+        super::enforce_exported_change_scope(signature_edit.clone(), true, false, false);
+    assert_eq!(public_signature.tier, crate::types::FindingTier::Slop);
+    assert_eq!(public_signature.change_scope, "signature");
+    assert!(
+        public_signature
+            .contract_impact
+            .contains("verify external consumers")
+    );
+    let returned_signature =
+        super::enforce_exported_change_scope(signature_edit, false, false, true);
+    assert_eq!(
+        returned_signature.tier,
+        crate::types::FindingTier::Unresolved
+    );
 }
 
 #[test]
@@ -399,5 +418,47 @@ fn local_residual_machinery_does_not_require_whole_method_dead_code_proof() {
     assert_eq!(
         enforce_dead_code_proof(review.clone(), &method, false),
         review
+    );
+}
+
+#[test]
+fn low_fanout_authoritative_call_sites_preserve_enclosing_wrapper_lines() {
+    let reference = crate::types::Reference {
+        file_path: "src/planning.py".to_string(),
+        line: 264,
+        snippet: [
+            "Caller Method: prepare_release_plan",
+            "262 |     if not pull_requests:",
+            "263 |         skipped = replace(",
+            "264 |             _build_skipped_scope_plan(",
+            "265 |                 repository=normalized_repository,",
+            "266 |             ),",
+            "267 |             scope_coverage=getattr(client, \"scope_coverage\", None),",
+            "268 |         )",
+        ]
+        .join("\n"),
+    };
+    let authoritative = std::collections::HashSet::from(["src/planning.py".to_string()]);
+    let low_fanout = crate::analyzer::core::method_review::render_packet_reference_context(
+        std::slice::from_ref(&reference),
+        &authoritative,
+    );
+    assert!(
+        low_fanout.contains("skipped = replace("),
+        "single-caller context should include enclosing replace() line:\n{low_fanout}"
+    );
+    assert!(
+        low_fanout.contains("scope_coverage=getattr"),
+        "single-caller context should include trailing wrapper lines:\n{low_fanout}"
+    );
+
+    let many_refs = vec![reference; 5];
+    let high_fanout = crate::analyzer::core::method_review::render_packet_reference_context(
+        &many_refs,
+        &authoritative,
+    );
+    assert!(
+        !high_fanout.contains("skipped = replace("),
+        "high-fanout callers should remain compact without surrounding lines:\n{high_fanout}"
     );
 }
