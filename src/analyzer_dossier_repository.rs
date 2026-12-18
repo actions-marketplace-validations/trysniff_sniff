@@ -798,6 +798,15 @@ pub(super) fn render_repository_facts(
             unused_parameters.join(", ")
         ));
     }
+    if let Some(twins) = index.twins_by_method.get(&(
+        file.file_path.to_lowercase(),
+        method.name.clone(),
+        method.start_line,
+    )) {
+        for twin in twins {
+            facts.push(twin.render());
+        }
+    }
 
     RepositoryFacts {
         rendered: facts.join("\n"),

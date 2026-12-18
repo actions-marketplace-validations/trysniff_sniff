@@ -46,6 +46,30 @@ pub(crate) async fn run_counterfactual_proof(
     .await
 }
 
+const CONTRACT_DRIFT_ADVISORY_NOTE: &str = "Cross-file contract drift requires human confirmation of the canonical behavior across sibling implementations; no automated patch was applied.";
+
+fn annotate_contract_drift_advisory(mut case: SlopCase) -> SlopCase {
+    case.counterfactual_edits.clear();
+    case.proof_level = crate::slop_cases::ProofLevel::P0SourceReasoning;
+    if !case
+        .unresolved_assumptions
+        .iter()
+        .any(|note| note == CONTRACT_DRIFT_ADVISORY_NOTE)
+    {
+        case.unresolved_assumptions
+            .push(CONTRACT_DRIFT_ADVISORY_NOTE.to_string());
+    }
+    if !case
+        .provenance
+        .iter()
+        .any(|source| source == "counterfactual:advisory_contract_drift")
+    {
+        case.provenance
+            .push("counterfactual:advisory_contract_drift".to_string());
+    }
+    case
+}
+
 /// Run proof with the same compiler-resolved method context used by census
 /// and synthesis. A proof cannot rely only on prose or a weaker name graph.
 pub(crate) async fn run_counterfactual_proof_with_context(
@@ -63,12 +87,28 @@ pub(crate) async fn run_counterfactual_proof_with_context(
     } = context;
     let candidates = cases
         .iter()
-        .filter(|case| matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop))
+        .filter(|case| {
+            matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
+                && !case.pattern.is_contract_drift()
+        })
         .cloned()
         .collect::<Vec<_>>();
     if candidates.is_empty() {
+        let output = cases
+            .iter()
+            .cloned()
+            .map(|case| {
+                if matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
+                    && case.pattern.is_contract_drift()
+                {
+                    annotate_contract_drift_advisory(case)
+                } else {
+                    case
+                }
+            })
+            .collect();
         return Ok(CounterfactualProofRunResult {
-            cases: cases.to_vec(),
+            cases: output,
             input_tokens: 0,
             output_tokens: 0,
         });
@@ -304,10 +344,15 @@ pub(crate) async fn run_counterfactual_proof_with_context(
     let output = cases
         .iter()
         .map(|case| {
-            by_id
-                .get(&case.case_id)
-                .cloned()
-                .unwrap_or_else(|| case.clone())
+            if let Some(validated_case) = by_id.get(&case.case_id) {
+                validated_case.clone()
+            } else if matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop)
+                && case.pattern.is_contract_drift()
+            {
+                annotate_contract_drift_advisory(case.clone())
+            } else {
+                case.clone()
+            }
         })
         .collect();
     Ok(CounterfactualProofRunResult {
@@ -1484,5 +1529,46 @@ mod tests {
                 .any(|note| note.contains("keeping finding as advisory"))
         );
         provider.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn contract_drift_cases_stay_advisory_without_llm_or_patch_attempts() {
+        // Point to an unreachable port: proof must never issue an LLM call for contract_drift.
+        let config = crate::config::ResolvedConfig {
+            thresholds: crate::config::ThresholdsConfig::default(),
+            ignore: Vec::new(),
+            generic_names: Vec::new(),
+            generic_file_names: Vec::new(),
+            model: "test-model".to_string(),
+            llm: crate::config::LLMConfig {
+                system_context: String::new(),
+                endpoint: "http://127.0.0.1:1/chat/completions".to_string(),
+            },
+        };
+        let client =
+            Arc::new(crate::llm::LLMClient::try_new(config, Some("test-key".to_string())).unwrap());
+        let mut drift_case = case();
+        drift_case.pattern = SlopPattern::ContractDrift;
+        let result = run_counterfactual_proof(&[drift_case], &[file()], client, None, None, None)
+            .await
+            .expect("contract_drift case should bypass LLM proof cleanly");
+        assert_eq!((result.input_tokens, result.output_tokens), (0, 0));
+        assert_eq!(result.cases.len(), 1);
+        assert_eq!(result.cases[0].tier, FindingTier::Slop);
+        assert_eq!(result.cases[0].pattern, SlopPattern::ContractDrift);
+        assert_eq!(result.cases[0].proof_level, ProofLevel::P0SourceReasoning);
+        assert!(result.cases[0].counterfactual_edits.is_empty());
+        assert!(
+            result.cases[0]
+                .unresolved_assumptions
+                .iter()
+                .any(|note| note.contains("human confirmation of the canonical behavior"))
+        );
+        assert!(
+            result.cases[0]
+                .provenance
+                .iter()
+                .any(|source| source == "counterfactual:advisory_contract_drift")
+        );
     }
 }
