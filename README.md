@@ -127,7 +127,7 @@ This example follows Sniff's Markdown report structure, grounded in a real Bumpk
     ```
 ```
 
-Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification, ranked verified edits first. Dossier-evidenced cross-file behavioral or guard divergences across structural twin implementations appear in a dedicated top-level **Cross-File Contract Drift (Advisory)** section so you can confirm which sibling is canonical before reconciling. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
+Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification, ranked verified edits first. Cross-file behavioral or guard divergences between duplicated implementations appear in a dedicated **Cross-File Contract Drift (Advisory)** section so you can confirm which copy is canonical before reconciling. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
 
 The preview combines output from the offline fixture smoke test with the real
 Bumpkin finding above.
@@ -320,20 +320,16 @@ Tune these with `SNIFF_LLM_MAX_ATTEMPTS`, `SNIFF_LLM_RETRY_BUDGET_SECS`, and
 
 ## Reliability Contract
 
-Static analysis, pinned compiler indexers, and deterministic whole-repository
-dossier analyses supply repository evidence and graph context—including
-cross-file AST structural twins and guard drift, entrypoint reachability (dead
-internal and transitive test-only subgraphs), multi-hop forwarding chains and
-single-implementation abstraction payoff, scattered workflow state machines and
-boolean flag soup, unused parameters, and bottom-up interprocedural callee
-behavioral summaries. Each eligible method goes through a balanced primary
-review pass, with a focused verification pass run on flagged candidates (clean
-methods finish in one pass). Cross-method synthesis is opt-in via
-`SNIFF_ENABLE_SYNTHESIS=1`. Each method returns `Slop`, `Kinda Slop`, `Clean`,
-or `Unresolved`. A reported finding includes exact source evidence, a
-recognized pattern (including dossier-evidenced `contract_drift`), and a
-concrete simplification or reconciliation plan, along with an explicit
-verification status (`Verified edit` or `Advisory — manual verification needed`).
+Static analysis and pinned compiler indexers supply whole-repository context
+(callers, callees, cross-file duplicates, reachability, and state/effect flow).
+Each eligible method goes through a balanced primary review pass, with a
+focused verification pass run on flagged candidates (clean methods finish in
+one pass). Cross-method synthesis is opt-in via `SNIFF_ENABLE_SYNTHESIS=1`.
+Each method returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
+A reported finding includes exact source evidence, a recognized pattern, and a
+concrete simplification (or reconciliation plan for cross-file contract drift),
+along with an explicit verification status (`Verified edit` or
+`Advisory — manual verification needed`).
 
 Parsing, configuration, transport, response validation, incomplete coverage,
 and report-writing failures are fatal. Sniff never emits a partial report as a
