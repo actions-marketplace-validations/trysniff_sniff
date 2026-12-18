@@ -470,15 +470,11 @@ fn is_production_root(
     // String-literal reflection guard in the same file (e.g., getattr(obj, "method_name") or dispatch tables).
     let double_quoted = format!("\"{}\"", method.name);
     let single_quoted = format!("'{}'", method.name);
-    if file_lines.iter().enumerate().any(|(idx, line)| {
+    file_lines.iter().enumerate().any(|(idx, line)| {
         let line_no = idx + 1;
         !(method.start_line..=method.end_line).contains(&line_no)
             && (line.contains(&double_quoted) || line.contains(&single_quoted))
-    }) {
-        return true;
-    }
-
-    false
+    })
 }
 
 fn is_entrypoint_like_filename(lower_path: &str) -> bool {

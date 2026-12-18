@@ -437,10 +437,7 @@ fn is_none_or_empty_return(trimmed: &str, language: &str) -> bool {
     if language == "go" && (cleaned == "return nil" || cleaned.ends_with(", nil")) {
         return false; // `return val, nil` is Go's happy path, NOT a None/error fallback!
     }
-    if language == "go" && cleaned == "return \"\"" {
-        return true;
-    }
-    false
+    language == "go" && cleaned == "return \"\""
 }
 
 fn is_swallowed_error_handler(lines: &[&str], idx: usize, language: &str) -> bool {
