@@ -4,6 +4,7 @@ pub(super) fn render_repository_facts(
     file: &FileRecord,
     method: &MethodRecord,
     index: &DossierRepositoryIndex<'_>,
+    compiler_returned_surface: bool,
 ) -> RepositoryFacts {
     let graph = index.graph;
     let file_records = index.file_records;
@@ -237,7 +238,7 @@ pub(super) fn render_repository_facts(
     if let Some(contract) = external_object_escape.as_deref() {
         facts.push(format!("external object-protocol evidence: {contract}"));
     }
-    let implementations = index
+    let mut implementations = index
         .definitions_by_name
         .get(method_name)
         .into_iter()
@@ -266,6 +267,8 @@ pub(super) fn render_repository_facts(
             })
         })
         .collect::<Vec<_>>();
+    implementations.sort();
+    implementations.dedup();
     let has_parallel_implementation = !implementations.is_empty();
     facts.push(format!(
         "same-name implementations/overrides: {}",
@@ -481,7 +484,7 @@ pub(super) fn render_repository_facts(
         if_empty(non_call_usage.clone())
     ));
 
-    let import_usage = index
+    let mut import_usage_records = index
         .imports_by_name
         .get(method_name)
         .into_iter()
@@ -502,17 +505,26 @@ pub(super) fn render_repository_facts(
                     )
                 })
                 .then(|| {
-                    format!(
-                        "{}: imports {} as {} from {}",
-                        location.path,
-                        import.imported_name,
-                        import.local_name,
-                        import.source_module
+                    (
+                        location.path.clone(),
+                        format!(
+                            "{}: imports {} as {} from {}",
+                            location.path,
+                            import.imported_name,
+                            import.local_name,
+                            import.source_module
+                        ),
                     )
                 })
         })
         .collect::<Vec<_>>();
-    let reexport_usage = index
+    import_usage_records.sort();
+    import_usage_records.dedup();
+    let import_usage = import_usage_records
+        .iter()
+        .map(|(_, line)| line.clone())
+        .collect::<Vec<_>>();
+    let mut reexport_usage = index
         .exports_by_name
         .get(method_name)
         .into_iter()
@@ -546,6 +558,8 @@ pub(super) fn render_repository_facts(
                 })
         })
         .collect::<Vec<_>>();
+    reexport_usage.sort();
+    reexport_usage.dedup();
     facts.push(format!(
         "imports involving this method: {}",
         if_empty(import_usage.clone())
@@ -671,7 +685,9 @@ pub(super) fn render_repository_facts(
         || has_compatibility_contract;
     let returned_member_has_external_contract =
         returned_member_evidence.is_some() && !private_js_ts_package;
-    let repository_private_unused_candidate = !inline_callback
+    let repository_private_unused_candidate = !compiler_returned_surface
+        && returned_member_evidence.is_none()
+        && !inline_callback
         && !inline_object_argument_contract
         && !unowned_nested_callable
         && !role_based_consumer
@@ -701,6 +717,53 @@ pub(super) fn render_repository_facts(
     facts.push(format!(
         "closed-world private-unused candidate for final AI adjudication: {repository_private_unused_candidate}"
     ));
+    let production_ref_count = method
+        .references
+        .iter()
+        .filter(|reference| {
+            let lower = reference.file_path.to_lowercase();
+            !returned_surface_sites.contains(&(lower.clone(), reference.line))
+                && !is_test_path(&lower)
+        })
+        .count();
+    let test_ref_count = effective_real_ref_count.saturating_sub(production_ref_count);
+    let production_import_count = import_usage_records
+        .iter()
+        .filter(|(path, _)| !is_test_path(&path.to_lowercase()))
+        .count();
+    let test_import_count = import_usage_records
+        .len()
+        .saturating_sub(production_import_count);
+    let production_lexical_count = lexical_call_locations
+        .iter()
+        .filter(|(path, _)| !is_test_path(&path.to_lowercase()))
+        .count();
+    let non_surface_callable = !role_based_consumer
+        && !inline_callback
+        && returned_member_evidence.is_none()
+        && !compiler_returned_surface
+        && object_owner.is_none()
+        && inline_object_owner.is_none();
+    if non_surface_callable
+        && production_ref_count == 0
+        && production_import_count == 0
+        && production_lexical_count == 0
+        && (test_ref_count > 0 || !test_usage.is_empty() || test_import_count > 0)
+    {
+        facts.push(
+            "production vs test caller split: 0 non-test production callers or imports found in the scanned repository; all observed callers/imports are in test files (advisory signal — weigh whether an external or entry-point consumer exists before flagging as unused)"
+                .to_string(),
+        );
+    } else if non_surface_callable
+        && private_js_ts_package
+        && method.is_exported
+        && repository_private_unused_candidate
+    {
+        facts.push(
+            "private-package export caller status: 0 in-repository callers, imports, or re-exports found inside this private package (advisory signal — weigh whether this export is unused internal code or an intentional package/external entry point)"
+                .to_string(),
+        );
+    }
 
     let stale_discard_signature_proof = python_stale_discard_signature_proof(method)
         .filter(|_| {

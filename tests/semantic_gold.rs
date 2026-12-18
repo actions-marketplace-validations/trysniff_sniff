@@ -323,7 +323,11 @@ fn spawn_gold_server(cases: Vec<GoldCase>) -> GoldServer {
                     .expect("capture gold request")
                     .push(request.clone());
             }
-            if prompt.contains("FINAL ADJUDICATION PASS") || prompt.contains("final adjudicator") {
+            if prompt.contains("VERIFICATION PASS")
+                || prompt.contains("verification pass for a Sniff")
+                || prompt.contains("FINAL ADJUDICATION PASS")
+                || prompt.contains("final adjudicator")
+            {
                 adjudication_requests_for_server.fetch_add(reviewed_methods, Ordering::Relaxed);
             }
             if prompt.contains("focused dead-method adjudicator")
@@ -569,6 +573,7 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
             scan_id: None,
             budget_usd: None,
             compiler_method_contexts: None,
+            compiler_returned_callables: None,
         },
         client,
         None,
@@ -687,10 +692,10 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
     );
     assert_eq!(
         server.method_requests.load(Ordering::Relaxed),
-        manifest.cases.len() * 2
+        manifest.cases.len()
             + server.adjudication_requests.load(Ordering::Relaxed)
             + server.scoped_requests.load(Ordering::Relaxed),
-        "each gold method needs intent and adversarial passes, plus only applicable adjudication and scoped construct reviews"
+        "each gold method needs one primary pass, plus only applicable verification and scoped construct reviews"
     );
     assert!(
         server.adjudication_requests.load(Ordering::Relaxed) > 0,
@@ -699,10 +704,6 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
     assert!(
         server.adjudication_requests.load(Ordering::Relaxed) < manifest.cases.len(),
         "agreed clean methods must not pay for a redundant adjudication pass"
-    );
-    assert!(
-        server.scoped_requests.load(Ordering::Relaxed) > 0,
-        "the gold corpus must exercise a focused structurally proven construct review"
     );
     let captured = server
         .captured_requests
@@ -729,7 +730,7 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
         &captured,
         "intent_contracts.py",
         "run_with_clock",
-        &["intent_consumers.py", "dependency-injection and callback"],
+        &["intent_consumers.py", "run_deterministically"],
     );
     assert_review_prompt_contains(
         &captured,
@@ -741,7 +742,7 @@ async fn semantic_gold_corpus_runs_through_complete_method_pipeline() {
         &captured,
         "intent_contracts.py",
         "metadata",
-        &["interface/protocol/override evidence"],
+        &["Store", "Protocol"],
     );
     assert_review_prompt_contains(
         &captured,

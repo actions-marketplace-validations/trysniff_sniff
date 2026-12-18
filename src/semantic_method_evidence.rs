@@ -18,6 +18,7 @@ mod compaction;
 pub(crate) struct CompilerMethodEvidence {
     pub(crate) contexts: CompilerMethodContexts,
     pub(crate) references: Vec<CompilerMethodReference>,
+    pub(crate) returned_callables: BTreeSet<String>,
 }
 
 pub(crate) fn build_compiler_method_evidence(
@@ -78,12 +79,18 @@ pub(crate) fn build_compiler_method_evidence(
             expected.len(),
         ));
     }
+    let returned_callables = contexts
+        .iter()
+        .filter(|(_, worlds)| worlds.iter().any(|world| world.returned_callable))
+        .map(|(key, _)| key.clone())
+        .collect();
     Ok(CompilerMethodEvidence {
         contexts: contexts
             .into_iter()
             .map(|(key, worlds)| compaction::render(&worlds).map(|context| (key, context)))
             .collect::<Result<_, _>>()?,
         references: references.into_iter().collect(),
+        returned_callables,
     })
 }
 

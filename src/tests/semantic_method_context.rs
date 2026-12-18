@@ -18,6 +18,7 @@ fn context(index: &SemanticIndex, binding: &SemanticMethodBinding) -> String {
     render_single_world(CompilerMethodWorld {
         variant: index.variant.clone(),
         lines: render_binding_facts(index, binding, &contracts::CompilerContracts::new(index)),
+        returned_callable: false,
     })
 }
 

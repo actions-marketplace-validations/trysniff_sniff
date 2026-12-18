@@ -11,6 +11,7 @@ fn world(identity: &str, target: &str, facts: &[&str]) -> CompilerMethodWorld {
             ]),
         },
         lines: facts.iter().map(|fact| (*fact).to_string()).collect(),
+        returned_callable: false,
     }
 }
 
@@ -47,6 +48,7 @@ fn expand(context: &CompactContext) -> Vec<CompilerMethodWorld> {
             CompilerMethodWorld {
                 variant,
                 lines: lines.unwrap(),
+                returned_callable: false,
             }
         })
         .collect()
@@ -137,6 +139,7 @@ fn unqualified_world_keeps_warning_and_prevents_common_qualified_dimensions() {
         CompilerMethodWorld {
             variant: SemanticIndexVariant::Unqualified,
             lines: vec!["facts".to_string()],
+            returned_callable: false,
         },
         world("qualified", "linux", &["facts"]),
     ];
@@ -171,6 +174,7 @@ fn malformed_empty_or_repeated_worlds_fail_instead_of_disappearing() {
     let unknown = CompilerMethodWorld {
         variant: SemanticIndexVariant::Unqualified,
         lines: vec!["facts".to_string()],
+        returned_callable: false,
     };
     assert!(render(&[unknown.clone(), unknown]).is_err());
 }

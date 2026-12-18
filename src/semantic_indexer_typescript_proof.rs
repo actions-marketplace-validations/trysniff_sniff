@@ -36,7 +36,7 @@ fn run_with_store(
     fs::create_dir_all(&empty_types).map_err(|error| error.to_string())?;
     let sidecar = root
         .join(INDEXER_TEMP_DIR)
-        .join("typescript-standalone-proof.js");
+        .join("typescript-standalone-proof.cjs");
     fs::write(&sidecar, SIDECAR).map_err(|error| error.to_string())?;
     let candidate_argument = candidate
         .strip_prefix(&root)

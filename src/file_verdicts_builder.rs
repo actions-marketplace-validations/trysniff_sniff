@@ -201,10 +201,7 @@ impl FileVerdictBuilder {
                         return false;
                     }
                     let reasons = method_reasons(&group.reasons);
-                    if reasons.is_empty() {
-                        return false;
-                    }
-                    true
+                    !reasons.is_empty()
                 })
                 .map(|(method, _)| method.clone())
                 .collect::<Vec<_>>(),

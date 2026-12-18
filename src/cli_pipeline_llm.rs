@@ -5,7 +5,7 @@ use crate::report_types::{LLMVerdict, MethodReviewRecord, StaticFlag};
 use crate::slop_cases::SlopCase;
 use crate::types::FileRecord;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Error as IoError, ErrorKind};
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ pub(super) struct LlmCheckInput<'a> {
     pub(super) scan_id: Option<&'a str>,
     pub(super) budget_usd: Option<f64>,
     pub(super) compiler_method_contexts: &'a crate::semantic_method_join::CompilerMethodContexts,
+    pub(super) compiler_returned_callables: &'a BTreeSet<String>,
     pub(super) compiler_method_references:
         &'a [crate::semantic_method_join::CompilerMethodReference],
     pub(super) repository_root: &'a Path,
@@ -39,9 +40,11 @@ pub(super) struct ReviewExecutionContext<'a> {
     pub(super) semantic_cache: &'a crate::semantic_cache::SemanticIndexCache,
     pub(super) budget_usd: Option<f64>,
     pub(super) compiler_method_contexts: &'a crate::semantic_method_join::CompilerMethodContexts,
+    pub(super) compiler_returned_callables: &'a BTreeSet<String>,
     pub(super) compiler_method_references:
         &'a [crate::semantic_method_join::CompilerMethodReference],
     pub(super) repository_root: &'a Path,
+    pub(super) extra_context_files: &'a [FileRecord],
     pub(super) proof_test_command: Option<&'a [String]>,
     pub(super) proof_differential_command: Option<&'a [String]>,
 }
@@ -137,6 +140,7 @@ pub(super) async fn run_llm_checks(
                 scan_id: input.scan_id,
                 budget_usd: input.budget_usd,
                 compiler_method_contexts: Some(input.compiler_method_contexts),
+                compiler_returned_callables: Some(input.compiler_returned_callables),
             },
             Arc::clone(&client),
             Some(on_progress),
@@ -151,25 +155,43 @@ pub(super) async fn run_llm_checks(
         input.compiler_method_contexts,
         input.compiler_method_references,
     );
-    let synthesis = crate::synthesis::run_synthesis(
-        &analysis.method_records,
-        &graph_facts,
-        Arc::clone(&client),
-        input.journal_path,
-        input.scan_id,
-        input.budget_usd,
-    )
-    .await?;
-    let adjudication = crate::synthesis::run_case_adjudication(
-        &synthesis.cases,
-        &analysis.method_records,
-        &graph_facts,
-        Arc::clone(&client),
-        input.journal_path,
-        input.scan_id,
-        input.budget_usd,
-    )
-    .await?;
+    let synthesis_enabled = std::env::var("SNIFF_ENABLE_SYNTHESIS").as_deref() == Ok("1");
+    let (synthesis, adjudication) = if synthesis_enabled {
+        let synthesis = crate::synthesis::run_synthesis_with_files(
+            &analysis.method_records,
+            &graph_facts,
+            Some(input.context_file_records),
+            Arc::clone(&client),
+            input.journal_path,
+            input.scan_id,
+            input.budget_usd,
+        )
+        .await?;
+        let adjudication = crate::synthesis::run_case_adjudication(
+            &synthesis.cases,
+            &analysis.method_records,
+            &graph_facts,
+            Arc::clone(&client),
+            input.journal_path,
+            input.scan_id,
+            input.budget_usd,
+        )
+        .await?;
+        (synthesis, adjudication)
+    } else {
+        (
+            crate::synthesis::SynthesisRunResult {
+                cases: Vec::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+            },
+            crate::synthesis::AdjudicationRunResult {
+                cases: Vec::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+            },
+        )
+    };
     let method_cases = crate::slop_cases::seed_method_cases(&analysis.method_records);
     let method_case_ids = method_cases
         .iter()
@@ -186,7 +208,7 @@ pub(super) async fn run_llm_checks(
             journal_path: input.journal_path,
             scan_id: input.scan_id,
             budget_usd: input.budget_usd,
-            compiler_contexts: Some(input.compiler_method_contexts),
+            compiler_contexts: Some(&graph_facts.compiler_methods),
             repository_context: Some(crate::repository_proof::RepositoryProofContext {
                 repository_root: input.repository_root,
                 test_command: input.proof_test_command,
@@ -203,6 +225,9 @@ pub(super) async fn run_llm_checks(
         .filter(|case| method_case_ids.contains(&case.case_id))
         .cloned()
         .collect::<Vec<_>>();
+    // Unverified edits remain Advisory (Slop/KindaSlop at P0); only cases
+    // actively disproved by verification checks (tier == Unresolved) are
+    // demoted out of the recommended findings.
     for case in &proofed_method_cases {
         if case.tier != crate::types::FindingTier::Unresolved {
             continue;
@@ -214,7 +239,7 @@ pub(super) async fn run_llm_checks(
             record.verdict.tier = crate::types::FindingTier::Unresolved;
             record.verdict.smelly = false;
             record.verdict.reason = format!(
-                "Missing evidence: counterfactual preservation could not be established: {}",
+                "Missing evidence: counterfactual edit was disproved by checks: {}",
                 case.unresolved_assumptions.join("; ")
             );
             if let Some(verdict) = verdicts.iter_mut().find(|verdict| {
@@ -380,6 +405,17 @@ pub(super) async fn prepare_review_artifacts(
         super::io::scan_context_files_with_cache(path, config, Some(execution.semantic_cache))
             .await
             .map_err(IoError::other)?;
+    let mut seen_evidence_paths = evidence_records
+        .iter()
+        .map(|file| file.file_path.clone())
+        .collect::<HashSet<_>>();
+    for file in execution.extra_context_files {
+        if !production_paths.contains(&file.file_path)
+            && seen_evidence_paths.insert(file.file_path.clone())
+        {
+            evidence_records.push(file.clone());
+        }
+    }
     evidence_records.retain(|file| !production_paths.contains(&file.file_path));
     let mut context_file_records = file_records.to_vec();
     context_file_records.extend(evidence_records.iter().cloned());
@@ -435,6 +471,7 @@ pub(super) async fn prepare_review_artifacts(
         scan_id: scan_id.as_deref(),
         budget_usd: execution.budget_usd,
         compiler_method_contexts: execution.compiler_method_contexts,
+        compiler_returned_callables: execution.compiler_returned_callables,
         compiler_method_references: execution.compiler_method_references,
         repository_root: execution.repository_root,
         proof_test_command: execution.proof_test_command,

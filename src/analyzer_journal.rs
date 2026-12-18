@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const JOURNAL_VERSION: u32 = 3;
 const BUDGET_PAUSE_PREFIX: &str = "Sniff budget pause:";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JournalStage {
     Role,
@@ -932,11 +932,31 @@ pub(super) fn summarize(path: &Path) -> Result<JournalSummary, String> {
         }
     }
     let mut latest = HashMap::new();
-    for entry in current_scan {
-        latest.insert(entry.unit_id.clone(), entry);
+    for (sequence, entry) in current_scan.into_iter().enumerate() {
+        latest.insert((entry.stage, entry.unit_id.clone()), (sequence, entry));
     }
-    for entry in latest.values() {
+    let mut ordered_latest = latest.into_values().collect::<Vec<_>>();
+    ordered_latest.sort_by_key(|(sequence, _)| *sequence);
+    let mut latest_method_target =
+        HashMap::<(String, String, String, usize, usize), (usize, String)>::new();
+    for (sequence, entry) in &ordered_latest {
+        if entry.is_manifest || entry.stage != JournalStage::Method {
+            continue;
+        }
+        if let Some(target) = method_target_identity(entry) {
+            latest_method_target.insert(target, (*sequence, entry.semantic_index_hash.clone()));
+        }
+    }
+    for (sequence, entry) in ordered_latest {
         if entry.is_manifest {
+            continue;
+        }
+        if entry.stage == JournalStage::Method
+            && let Some(target) = method_target_identity(&entry)
+            && let Some((latest_sequence, latest_hash)) = latest_method_target.get(&target)
+            && *latest_sequence != sequence
+            && *latest_hash != entry.semantic_index_hash
+        {
             continue;
         }
         if entry.stage == JournalStage::Role {
@@ -986,6 +1006,27 @@ pub(super) fn summarize(path: &Path) -> Result<JournalSummary, String> {
         }
     }
     Ok(summary)
+}
+
+fn method_target_identity(entry: &JournalEntry) -> Option<(String, String, String, usize, usize)> {
+    if let Some(record) = entry.method_record.as_ref() {
+        return Some((
+            "method".to_string(),
+            record.file_path.clone(),
+            record.method_name.clone(),
+            record.start_line,
+            record.end_line,
+        ));
+    }
+    entry.verdict.as_ref().map(|verdict| {
+        (
+            verdict.check_type.clone(),
+            verdict.file_path.clone(),
+            verdict.method_name.clone().unwrap_or_default(),
+            verdict.start_line,
+            verdict.end_line,
+        )
+    })
 }
 
 pub(super) fn sha256_text(value: &str) -> String {

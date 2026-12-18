@@ -152,9 +152,19 @@ fn validate_world(
     require_file: &mut impl FnMut(&str) -> Result<(), String>,
 ) -> Result<BTreeSet<String>, String> {
     if !world.diagnostics.is_empty() || world.projects.is_empty() {
-        return Err(
-            "TypeScript compiler world has configuration diagnostics or no projects".to_string(),
-        );
+        let details = world
+            .diagnostics
+            .iter()
+            .filter_map(|diag| diag.get("message").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(if details.is_empty() {
+            "TypeScript compiler world has configuration diagnostics or no projects".to_string()
+        } else {
+            format!(
+                "TypeScript compiler world has configuration diagnostics or no projects: {details}"
+            )
+        });
     }
     let closure = paths(
         &world.config_closure,

@@ -16,4 +16,4 @@ mod run;
 mod stats;
 
 pub use preflight::{doctor, estimate, index_semantic_sources, install_indexers};
-pub use run::{resume, run, status};
+pub use run::{ReviewScope, resume, run, status};

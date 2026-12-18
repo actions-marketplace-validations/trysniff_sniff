@@ -41,10 +41,23 @@ fn method_job(source: &str) -> ReviewJob {
             project_root: Box::new(PathBuf::new()),
             boundary_requirements: Vec::new(),
             callees: Vec::new(),
+            has_repository_external_visibility: false,
             repository_private_unused_candidate: false,
+            compiler_returned_surface: false,
+            compare_forwarding: false,
             stale_discard_signature_proof: None,
         },
     }
+}
+
+#[test]
+fn forwarding_comparison_cannot_reuse_the_evidence_only_review() {
+    let mut job = method_job("function wrapper(x: number) { return target(x); }");
+    let baseline = job.journal_unit_id();
+    if let ReviewJob::Method { dossier, .. } = &mut job {
+        dossier.compare_forwarding = true;
+    }
+    assert_ne!(baseline, job.journal_unit_id());
 }
 
 fn durable_record(job: &ReviewJob, key: &str, verdict: &LLMVerdict) -> MethodReviewRecord {

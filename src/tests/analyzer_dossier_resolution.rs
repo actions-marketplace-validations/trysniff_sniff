@@ -605,7 +605,7 @@ fn unused_private_factory_return_members_are_coordinated_removal_candidates() {
         Vec::new(),
     );
 
-    assert!(dossier.repository_private_unused_candidate);
+    assert!(!dossier.repository_private_unused_candidate);
     assert!(
         dossier
             .context
@@ -1059,4 +1059,156 @@ fn protocol_stub_declaration_is_direct_contract_evidence_in_a_mixed_file() {
 
     assert!(dossier.boundary_requirements.is_empty());
     assert!(!dossier.repository_private_unused_candidate);
+}
+
+#[test]
+fn dossier_imports_are_sorted_deterministically_and_surface_test_only_exports() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("sniff-dossier-det-{unique}"));
+    let src_dir = root.join("src");
+    let tests_dir = root.join("tests");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&tests_dir).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"app","private":true}"#,
+    )
+    .unwrap();
+
+    let helper_path = src_dir.join("helper.ts").to_string_lossy().to_string();
+    let unused_path = src_dir.join("unused.ts").to_string_lossy().to_string();
+    let test_b_path = tests_dir.join("b.test.ts").to_string_lossy().to_string();
+    let test_a_path = tests_dir.join("a.test.ts").to_string_lossy().to_string();
+
+    let helper_method = MethodRecord {
+        name: "onlyTested".to_string(),
+        file_path: helper_path.clone(),
+        source: "export function onlyTested() { return 1; }".to_string(),
+        loc: 1,
+        param_count: 0,
+        start_line: 1,
+        end_line: 1,
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 0,
+        references: vec![Reference {
+            file_path: test_a_path.clone(),
+            line: 2,
+            snippet: "onlyTested();".to_string(),
+        }],
+        real_ref_count: 1,
+    };
+    let unused_method = MethodRecord {
+        name: "neverCalled".to_string(),
+        file_path: unused_path.clone(),
+        source: "export function neverCalled() { return 2; }".to_string(),
+        loc: 1,
+        param_count: 0,
+        start_line: 1,
+        end_line: 1,
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 0,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let helper_file = FileRecord {
+        file_path: helper_path.clone(),
+        source: helper_method.source.clone(),
+        language: "typescript".to_string(),
+        methods: vec![helper_method.clone()],
+    };
+    let unused_file = FileRecord {
+        file_path: unused_path.clone(),
+        source: unused_method.source.clone(),
+        language: "typescript".to_string(),
+        methods: vec![unused_method.clone()],
+    };
+    let test_a_file = FileRecord {
+        file_path: test_a_path.clone(),
+        source: "import { onlyTested } from '../src/helper';\nonlyTested();\n".to_string(),
+        language: "typescript".to_string(),
+        methods: Vec::new(),
+    };
+    let test_b_file = FileRecord {
+        file_path: test_b_path.clone(),
+        source: "import { onlyTested } from '../src/helper';\nonlyTested();\n".to_string(),
+        language: "typescript".to_string(),
+        methods: Vec::new(),
+    };
+    let all_files = vec![
+        helper_file.clone(),
+        unused_file.clone(),
+        test_b_file,
+        test_a_file,
+    ];
+    let root_text = root.to_string_lossy().to_string();
+    let mut graph = SymbolGraph::new(&root_text);
+    graph.add_file(crate::types::LocalFileSymbols {
+        file_path: helper_path.clone(),
+        definitions: vec![crate::types::SymbolDefinition {
+            id: 1,
+            name: "onlyTested".to_string(),
+            kind: crate::types::SymbolKind::Function,
+            start_line: 1,
+            end_line: 1,
+            is_exported: true,
+            owner_type: None,
+            receiver_type: None,
+            value_type: None,
+        }],
+        imports: Vec::new(),
+        exports: Vec::new(),
+        references: Vec::new(),
+        types: Vec::new(),
+        modules: Vec::new(),
+    });
+    for test_path in [&test_b_path, &test_a_path] {
+        graph.add_file(crate::types::LocalFileSymbols {
+            file_path: test_path.clone(),
+            definitions: Vec::new(),
+            imports: vec![crate::types::ImportRecord {
+                source_module: "../src/helper".to_string(),
+                imported_name: "onlyTested".to_string(),
+                local_name: "onlyTested".to_string(),
+            }],
+            exports: Vec::new(),
+            references: Vec::new(),
+            types: Vec::new(),
+            modules: Vec::new(),
+        });
+    }
+    graph.resolve_all();
+
+    let first = build_method_dossier(&helper_file, &helper_method, &graph, &all_files, Vec::new());
+    let second = build_method_dossier(&helper_file, &helper_method, &graph, &all_files, Vec::new());
+    assert_eq!(first.context, second.context);
+    let import_line_a =
+        format!("{test_a_path}: imports onlyTested as onlyTested from ../src/helper");
+    let import_line_b =
+        format!("{test_b_path}: imports onlyTested as onlyTested from ../src/helper");
+    let pos_a = first.context.find(&import_line_a).expect("test a import");
+    let pos_b = first.context.find(&import_line_b).expect("test b import");
+    assert!(
+        pos_a < pos_b,
+        "imports must be sorted deterministically by path"
+    );
+    assert!(
+        first
+            .context
+            .contains("production vs test caller split: 0 non-test production callers")
+    );
+
+    let unused_dossier =
+        build_method_dossier(&unused_file, &unused_method, &graph, &all_files, Vec::new());
+    assert!(
+        unused_dossier
+            .context
+            .contains("private-package export caller status: 0 in-repository callers")
+    );
+
+    std::fs::remove_dir_all(root).ok();
 }

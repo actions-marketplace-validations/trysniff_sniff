@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+#[path = "semantic_method_join_python.rs"]
+mod python_exclusions;
 #[cfg(test)]
 #[path = "tests/semantic_method_join_python_review.rs"]
 mod python_review_tests;
@@ -64,8 +66,31 @@ pub fn method_context_key(file_path: &str, method_name: &str, start_line: usize)
     )
 }
 
+/// Re-index compiler method contexts from `file::name:line` keys to reviewed
+/// `MethodReviewRecord::unit_id` keys so downstream synthesis and
+/// counterfactual proof stages can look up compiler facts by `unit_id`.
+pub(crate) fn compiler_contexts_by_unit_id(
+    records: &[crate::report_types::MethodReviewRecord],
+    contexts: &CompilerMethodContexts,
+) -> CompilerMethodContexts {
+    let mut mapped = CompilerMethodContexts::new();
+    for record in records {
+        if let Some(context) = contexts.get(&record.unit_id).or_else(|| {
+            contexts.get(&method_context_key(
+                &record.file_path,
+                &record.method_name,
+                record.start_line,
+            ))
+        }) {
+            mapped.insert(record.unit_id.clone(), context.clone());
+        }
+    }
+    mapped
+}
+
 #[path = "semantic_method_context.rs"]
 mod context;
+pub(crate) use context::has_direct_forwarding;
 #[cfg(test)]
 pub use context::render_compiler_method_contexts;
 
@@ -227,7 +252,14 @@ fn bind_method(
         rust_cfg::method_info(file, method).unwrap_or((key.start_line.saturating_sub(1), None));
     let js_like = file.language.eq_ignore_ascii_case("javascript")
         || file.language.eq_ignore_ascii_case("typescript");
-    let source_name_range = js_like.then(|| method_name_range(file, method));
+    let python_like = file.language.eq_ignore_ascii_case("python");
+    let source_name_range = if js_like {
+        Some(method_name_range(file, method))
+    } else if python_like {
+        Some(python_method_name_range(file, method))
+    } else {
+        None
+    };
     let mut candidates = BTreeMap::<SemanticSymbolId, SemanticLocation>::new();
     for (symbol_id, definition) in definition_lines
         .get(&document.path)
@@ -245,23 +277,45 @@ fn bind_method(
                 | SemanticSymbolCategory::Constructor
                 | SemanticSymbolCategory::Method
         );
+        let exact_name_range_match =
+            source_name_range
+                .flatten()
+                .is_some_and(|(line, start, end)| {
+                    symbol.definitions.iter().any(|definition| {
+                        definition.document == document.path
+                            && definition.range.start.line == line
+                            && definition.range.start.character == start
+                            && definition.range.end.character == end
+                    })
+                });
         let named_javascript_definition = js_like
             && !method.name.starts_with("<anonymous@")
             && (symbol.display_name.as_deref() == Some(method.name.as_str())
-                || source_name_range
-                    .flatten()
-                    .is_some_and(|(line, start, end)| {
-                        symbol.definitions.iter().any(|definition| {
-                            definition.document == document.path
-                                && definition.range.start.line == line
-                                && definition.range.start.character == start
-                                && definition.range.end.character == end
-                        })
-                    }));
-        if !callable && !named_javascript_definition {
+                || exact_name_range_match);
+        let named_python_definition = python_like
+            && (symbol.display_name.as_deref() == Some(method.name.as_str())
+                || exact_name_range_match);
+        if !callable && !named_javascript_definition && !named_python_definition {
             continue;
         }
         candidates.insert(symbol.id.clone(), (*definition).clone());
+    }
+    if candidates.len() > 1
+        && let Some((line, start, end)) = source_name_range.flatten()
+    {
+        let exact = candidates
+            .iter()
+            .filter(|(_, definition)| {
+                definition.document == document.path
+                    && definition.range.start.line == line
+                    && definition.range.start.character == start
+                    && definition.range.end.character == end
+            })
+            .map(|(id, definition)| (id.clone(), definition.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if exact.len() == 1 {
+            candidates = exact;
+        }
     }
 
     if candidates.is_empty() {
@@ -393,7 +447,26 @@ fn compiler_excluded_reason(file: &FileRecord, method: &MethodRecord) -> Option<
             }
         }
     }
+    if language == "python" {
+        return python_exclusions::excluded_reason(file, method);
+    }
     None
+}
+
+fn python_method_name_range(file: &FileRecord, method: &MethodRecord) -> Option<(u32, u32, u32)> {
+    let line_number = method.start_line.checked_sub(1)?;
+    let line = file.source.lines().nth(line_number)?;
+    let def_offset = line.find("def ")?;
+    let after_def = &line[def_offset + 4..];
+    let trimmed = after_def.trim_start();
+    let leading_spaces = after_def.len() - trimmed.len();
+    if !trimmed.starts_with(&method.name) {
+        return None;
+    }
+    let byte_start = def_offset + 4 + leading_spaces;
+    let start = line[..byte_start].encode_utf16().count() as u32;
+    let width = method.name.encode_utf16().count() as u32;
+    Some((line_number as u32, start, start + width))
 }
 
 fn method_name_range(file: &FileRecord, method: &MethodRecord) -> Option<(u32, u32, u32)> {

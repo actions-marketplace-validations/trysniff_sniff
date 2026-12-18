@@ -35,7 +35,9 @@ fn semanticize_method_response(request: &str, body: &str) -> String {
     if !(request.contains("semantic intent pass")
         || request.contains("adversarial semantic pass")
         || request.contains("final adjudicator")
-        || request.contains("claim-scoped adjudicator"))
+        || request.contains("claim-scoped adjudicator")
+        || request.contains("reviewing a method for Sniff")
+        || request.contains("verification pass for a Sniff"))
     {
         return body.to_string();
     }

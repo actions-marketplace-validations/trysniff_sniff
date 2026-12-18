@@ -12,6 +12,8 @@ const PRIVATE_COMPONENTS: &[&str] = &[
     ".sniff-indexer-cache",
     ".sniff-indexer-recovery.json",
     ".sniff-indexer-tmp",
+    ".sniff-journal.jsonl",
+    "sniff-report.md",
 ];
 
 pub(super) fn repository_content_digest(root: &Path) -> Result<String, String> {
@@ -230,9 +232,16 @@ fn is_private_path(path: &Path) -> bool {
         let Component::Normal(value) = component else {
             return false;
         };
-        PRIVATE_COMPONENTS
+        if PRIVATE_COMPONENTS
             .iter()
             .any(|private| value == OsStr::new(private))
+        {
+            return true;
+        }
+        value.to_str().is_some_and(|name| {
+            (name.starts_with(".sniff-journal-") && name.ends_with(".jsonl"))
+                || name.starts_with(".sniff-write-probe-")
+        })
     })
 }
 
@@ -427,6 +436,16 @@ mod tests {
             "changed\n",
         )
         .unwrap();
+        std::fs::write(repository.path().join(".sniff-journal.jsonl"), "journal\n").unwrap();
+        std::fs::write(
+            repository
+                .path()
+                .join(".sniff-journal-scope-0123456789abcdef.jsonl"),
+            "scoped journal\n",
+        )
+        .unwrap();
+        std::fs::write(repository.path().join(".sniff-write-probe-123"), "probe\n").unwrap();
+        std::fs::write(repository.path().join("sniff-report.md"), "# Report\n").unwrap();
         let after = repository_content_digest(repository.path()).unwrap();
 
         assert_eq!(before, after);

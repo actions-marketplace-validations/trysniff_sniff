@@ -365,7 +365,11 @@ fn mock_method_pass(prompt: &str) -> Option<MockMethodPass> {
     if prompt.contains("INTENT INVESTIGATION PASS") || prompt.contains("semantic intent pass") {
         return Some(MockMethodPass::Intent);
     }
-    if prompt.contains("ADVERSARIAL SEMANTIC PASS")
+    if prompt.contains("PRIMARY SEMANTIC REVIEW PASS")
+        || prompt.contains("VERIFICATION PASS")
+        || prompt.contains("reviewing a method for Sniff")
+        || prompt.contains("verification pass for a Sniff")
+        || prompt.contains("ADVERSARIAL SEMANTIC PASS")
         || prompt.contains("FINAL ADJUDICATION PASS")
         || prompt.contains("adversarial semantic pass")
         || prompt.contains("final adjudicator")

@@ -1,7 +1,10 @@
 use crate::report_types::{LLMVerdict, RunStats};
+use crate::slop_cases::SlopCase;
 use crate::types::FindingTier;
 
-fn verdict_counts(verdicts: &[LLMVerdict]) -> (usize, usize, usize) {
+use super::markdown::is_rejected_by_checks;
+
+fn verdict_counts(verdicts: &[LLMVerdict], cases: &[SlopCase]) -> (usize, usize, usize, usize) {
     let method_verdicts = verdicts
         .iter()
         .filter(|verdict| verdict.check_type == "method")
@@ -14,20 +17,43 @@ fn verdict_counts(verdicts: &[LLMVerdict]) -> (usize, usize, usize) {
         .iter()
         .filter(|verdict| verdict.tier == FindingTier::Slop)
         .count();
-    let unresolved = method_verdicts
+    let rejected_cases = cases
+        .iter()
+        .filter(|case| is_rejected_by_checks(case))
+        .collect::<Vec<_>>();
+    let rejected_method_verdicts = method_verdicts
+        .iter()
+        .filter(|verdict| {
+            verdict.tier == FindingTier::Unresolved
+                && verdict.method_name.as_deref().is_some_and(|method_name| {
+                    rejected_cases.iter().any(|case| {
+                        case.evidence.iter().any(|evidence| {
+                            evidence.file_path == verdict.file_path
+                                && evidence.method_name == method_name
+                                && evidence.start_line == verdict.start_line
+                                && evidence.end_line == verdict.end_line
+                        })
+                    })
+                })
+        })
+        .count();
+    let total_unresolved = method_verdicts
         .iter()
         .filter(|verdict| verdict.tier == FindingTier::Unresolved)
         .count();
-    (kinda, slop, unresolved)
+    let unresolved = total_unresolved.saturating_sub(rejected_method_verdicts);
+    let rejected = rejected_cases.len().max(rejected_method_verdicts);
+    (kinda, slop, unresolved, rejected)
 }
 
 pub(super) fn append_footer(
     md_lines: &mut Vec<String>,
     s: &RunStats,
     verdicts: &[LLMVerdict],
+    cases: &[SlopCase],
     cost_str: &str,
 ) {
-    let (kinda, slop, unresolved) = verdict_counts(verdicts);
+    let (kinda, slop, unresolved, rejected) = verdict_counts(verdicts, cases);
     let resolved_methods = s.method_reviews_completed.saturating_sub(unresolved);
     let unresolved_summary = if unresolved == 0 {
         "**Unresolved reviews:** 0".to_string()
@@ -49,10 +75,7 @@ pub(super) fn append_footer(
         ),
         format!(
             "**Trusted method verdicts:** {} of {} resolved, {} unresolved, {} missing",
-            resolved_methods,
-            s.method_reviews_expected,
-            unresolved,
-            s.method_review_failures
+            resolved_methods, s.method_reviews_expected, unresolved, s.method_review_failures
         ),
         format!(
             "**Compiler semantic coverage:** {} of {} methods",
@@ -60,6 +83,11 @@ pub(super) fn append_footer(
         ),
         format!("**Slop findings:** {} slop | {} kinda slop", slop, kinda),
         unresolved_summary,
+    ]);
+    if rejected > 0 {
+        md_lines.push(format!("**Rejected by checks:** {}", rejected));
+    }
+    md_lines.extend(vec![
         "**Note:** verdict counts come from exhaustive AI method reviews, not static signals or file-level summaries.".to_string(),
         format!("**Est. Cost:** {}", cost_str),
     ]);
@@ -68,16 +96,24 @@ pub(super) fn append_footer(
 pub(super) fn print_summary(
     s: &RunStats,
     verdicts: &[LLMVerdict],
+    cases: &[SlopCase],
     cost_str: &str,
     out: Option<&str>,
 ) {
-    let (kinda, slop, unresolved) = verdict_counts(verdicts);
+    let (kinda, slop, unresolved, rejected) = verdict_counts(verdicts, cases);
     let resolved_methods = s.method_reviews_completed.saturating_sub(unresolved);
     println!("Report written to {}", out.unwrap_or("sniff-report.md"));
-    println!(
-        "Findings: {} Slop, {} Kinda Slop, {} Unresolved",
-        slop, kinda, unresolved
-    );
+    if rejected > 0 {
+        println!(
+            "Findings: {} Slop, {} Kinda Slop, {} Unresolved, {} Rejected by checks",
+            slop, kinda, unresolved, rejected
+        );
+    } else {
+        println!(
+            "Findings: {} Slop, {} Kinda Slop, {} Unresolved",
+            slop, kinda, unresolved
+        );
+    }
 
     println!(
         "Scanned: {} files, {} methods | AI verdicts: {}/{} resolved, {} unresolved, {} missing | Est. cost: {}",
@@ -132,7 +168,7 @@ mod tests {
             verdict("c.rs", FindingTier::Slop),
         ];
 
-        append_footer(&mut lines, &stats, &verdicts, "$0.00");
+        append_footer(&mut lines, &stats, &verdicts, &[], "$0.00");
 
         assert!(
             lines
@@ -172,6 +208,7 @@ mod tests {
             &mut lines,
             &stats,
             &[verdict("a.rs", FindingTier::Unresolved)],
+            &[],
             "$0.00",
         );
 

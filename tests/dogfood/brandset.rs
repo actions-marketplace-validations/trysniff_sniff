@@ -181,7 +181,10 @@ fn default_scan_reviews_every_supported_language_end_to_end() {
     );
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_sniff"));
-    command.current_dir(&root).arg(&root);
+    command
+        .current_dir(&root)
+        .env("SNIFF_ENABLE_SYNTHESIS", "1")
+        .arg(&root);
     let output = if std::env::var_os("SNIFF_DEBUG_INDEXERS").is_some() {
         let status = command
             .stdout(Stdio::inherit())

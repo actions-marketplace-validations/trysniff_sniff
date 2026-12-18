@@ -1,9 +1,7 @@
 use super::{
-    IntentMethodReview, SemanticMethodReview, append_intent_challenge,
-    enforce_boundary_requirements, enforce_dead_code_proof, missing_evidence_needs_history,
-    needs_private_unused_refinement, numbered_method_source,
-    private_unused_requires_signature_change, proven_private_unused_review,
-    render_adjudication_prompt,
+    SemanticMethodReview, clean_prompt_dossier, enforce_boundary_requirements,
+    enforce_dead_code_proof, missing_evidence_needs_history, numbered_method_source,
+    render_verification_prompt, requires_verification_pass,
 };
 use crate::types::MethodRecord;
 
@@ -24,86 +22,45 @@ fn history_expansion_requires_history_relevant_missing_evidence() {
 }
 
 #[test]
-fn private_unused_proof_replaces_invented_model_actions_with_graph_facts() {
+fn clean_private_unused_candidates_are_not_forced_into_verification_or_slop() {
     let method = MethodRecord {
-        name: "_run".to_string(),
-        file_path: "src/demo.py".to_string(),
-        source: "def _run():\n    return process_data([])\n".to_string(),
-        loc: 2,
+        name: "createResolutionCache".to_string(),
+        file_path: "src/compiler/resolutionCache.ts".to_string(),
+        source: "export function createResolutionCache() { return {}; }\n".to_string(),
+        loc: 1,
         param_count: 0,
-        start_line: 4,
-        end_line: 5,
-        is_exported: false,
-        language: "python".to_string(),
+        start_line: 1,
+        end_line: 1,
+        is_exported: true,
+        language: "typescript".to_string(),
         nesting_depth: 0,
         references: Vec::new(),
         real_ref_count: 0,
     };
-    let scoped = SemanticMethodReview {
-        tier: crate::types::FindingTier::Slop,
-        pattern: crate::product_contract::SlopPattern::NeedlessIndirection,
-        intent: "Run processing.".to_string(),
-        reason: "Inline the call elsewhere.".to_string(),
-        evidence: Vec::new(),
-        necessity_check: "The method is unused.".to_string(),
-        contract_status: "unnecessary".to_string(),
-        contract_impact: "No contract impact.".to_string(),
-        dependency_impact: "The call is inlined.".to_string(),
-        simplification: "Delete the method.".to_string(),
-        change_scope: "whole_method".to_string(),
-        behavior_status: "preserved".to_string(),
-        missing_evidence: Vec::new(),
-    };
-
-    let coordinated = proven_private_unused_review(&method, scoped.clone(), true);
-    assert_eq!(coordinated.change_scope, "signature");
-    assert!(
-        coordinated
-            .simplification
-            .contains("private contract surface")
-    );
-    assert!(private_unused_requires_signature_change(
-        "private returned-object surface entries requiring coordinated removal: src/runtime.ts:6: snapshot,"
-    ));
-
-    let proven = proven_private_unused_review(&method, scoped, false);
-
-    assert_eq!(proven.simplification, "Delete the entire method.");
-    assert!(!proven.dependency_impact.contains("inlined"));
-    assert!(proven.dependency_impact.contains("closed repository graph"));
-    assert_eq!(proven.evidence[0].quote, method.source);
-    assert_eq!(proven.evidence[0].start_line, 4);
-    assert_eq!(proven.evidence[0].end_line, 5);
-}
-
-#[test]
-fn proven_private_unused_clean_or_unresolved_reviews_require_severity_refinement() {
     let mut review = SemanticMethodReview {
         tier: crate::types::FindingTier::Clean,
         pattern: crate::product_contract::SlopPattern::None,
-        intent: "Provide a private helper.".to_string(),
-        reason: "The method appears coherent.".to_string(),
+        intent: "Constructs the stateful ResolutionCache implementation.".to_string(),
+        reason: "Cohesive factory for an internal contract.".to_string(),
         evidence: Vec::new(),
-        necessity_check: "The dossier establishes no consumer.".to_string(),
+        necessity_check: "Required factory.".to_string(),
         contract_status: "required".to_string(),
-        contract_impact: "No public contract exists.".to_string(),
-        dependency_impact: "No dependency exists.".to_string(),
+        contract_impact: "none".to_string(),
+        dependency_impact: "none".to_string(),
         simplification: "none".to_string(),
         change_scope: "none".to_string(),
         behavior_status: "preserved".to_string(),
         missing_evidence: Vec::new(),
     };
 
-    assert!(needs_private_unused_refinement(&review, true));
-    assert!(!needs_private_unused_refinement(&review, false));
-    review.tier = crate::types::FindingTier::Unresolved;
-    assert!(needs_private_unused_refinement(&review, true));
+    assert!(!requires_verification_pass(&method, &review, true, None));
+    assert!(!requires_verification_pass(&method, &review, false, None));
     review.tier = crate::types::FindingTier::Slop;
-    assert!(!needs_private_unused_refinement(&review, true));
+    assert!(requires_verification_pass(&method, &review, true, None));
 }
 
 #[test]
-fn adjudicator_prompt_protects_intentional_boundaries() {
+fn verification_prompt_protects_intentional_boundaries() {
     let method = MethodRecord {
         name: "request_headers".to_string(),
         file_path: "src/orchestrator/court.py".to_string(),
@@ -120,31 +77,24 @@ fn adjudicator_prompt_protects_intentional_boundaries() {
         references: vec![],
         real_ref_count: 1,
     };
-    let intent = IntentMethodReview {
-        intent: "Expose a stable public boundary.".to_string(),
-        necessity_check: "The boundary is intentional.".to_string(),
-        contract_status: "required".to_string(),
-        missing_evidence: vec![],
-    };
     let review = SemanticMethodReview {
-        tier: crate::types::FindingTier::Clean,
-        pattern: crate::product_contract::SlopPattern::None,
-        intent: "Expose a stable public boundary.".to_string(),
-        reason: "clean".to_string(),
+        tier: crate::types::FindingTier::Slop,
+        pattern: crate::product_contract::SlopPattern::NeedlessIndirection,
+        intent: "Forward request headers.".to_string(),
+        reason: "Pure forwarding wrapper.".to_string(),
         evidence: vec![],
-        necessity_check: "The boundary is intentional.".to_string(),
-        contract_status: "required".to_string(),
-        contract_impact: "The stable boundary requires this signature.".to_string(),
-        dependency_impact: "Known callers depend on the boundary.".to_string(),
-        simplification: "none".to_string(),
-        change_scope: "none".to_string(),
+        necessity_check: "Pure forwarding wrapper.".to_string(),
+        contract_status: "unnecessary".to_string(),
+        contract_impact: "Callers can call _request_headers directly.".to_string(),
+        dependency_impact: "One internal caller.".to_string(),
+        simplification: "Inline _request_headers at the caller.".to_string(),
+        change_scope: "whole_method".to_string(),
         behavior_status: "preserved".to_string(),
         missing_evidence: vec![],
     };
 
-    let prompt = render_adjudication_prompt(&method, "", &[], &[], &intent, &review);
+    let prompt = render_verification_prompt(&method, "", &[], &[], &review);
     assert!(prompt.contains("dependency-injection seams"));
-    assert!(prompt.contains("never `slop`"));
     assert!(prompt.contains("Scope a finding to the exact cited machinery"));
     assert!(prompt.contains("the signature can remain unchanged"));
     for pattern in crate::product_contract::SlopPattern::FINDING_PATTERNS {
@@ -173,20 +123,61 @@ fn adjudicator_source_does_not_carry_the_retired_wire_ontology() {
 }
 
 #[test]
-fn adversarial_prompt_receives_the_intent_and_its_missing_evidence() {
-    let intent = IntentMethodReview {
-        intent: "Preserve a stable callback seam.".to_string(),
-        necessity_check: "The callback consumer is not yet established.".to_string(),
-        contract_status: "unknown".to_string(),
-        missing_evidence: vec!["callback registration site".to_string()],
+fn clean_prompt_dossier_strips_empty_boilerplate_and_sha256_dimensions() {
+    let raw = "Method dossier:\n\
+- file role: core_library\n\
+owner-qualified construction/invocation evidence: none established\n\
+lexical call-site provenance chains:\n\
+none established\n\
+test usage and monkeypatch seams: test references in none established; seam references in none established\n\
+explicit parameter-discard block present: false\n\
+closed-world private-unused candidate for final AI adjudication: false\n\
+compiler variant: qualified \"ts:app\"; dimensions: {\"config_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n\
+compiler symbol: resolved demo.helper\n";
+
+    let cleaned = clean_prompt_dossier(raw, true);
+    assert!(cleaned.contains("- file role: core_library"));
+    assert!(cleaned.contains("compiler symbol: resolved demo.helper"));
+    assert!(cleaned.contains("compiler variant: qualified \"ts:app\""));
+    assert!(!cleaned.contains("none established"));
+    assert!(!cleaned.contains("explicit parameter-discard block present: false"));
+    assert!(!cleaned.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+}
+
+#[test]
+fn clean_methods_skip_the_second_verification_pass() {
+    let method = MethodRecord {
+        name: "normalize".to_string(),
+        file_path: "src/demo.py".to_string(),
+        source: "def normalize(v):\n    return v.strip()\n".to_string(),
+        loc: 2,
+        param_count: 1,
+        start_line: 1,
+        end_line: 2,
+        is_exported: false,
+        language: "python".to_string(),
+        nesting_depth: 0,
+        references: vec![],
+        real_ref_count: 1,
     };
-
-    let prompt = append_intent_challenge("challenge this method".to_string(), &intent);
-
-    assert!(prompt.contains("Preserve a stable callback seam."));
-    assert!(prompt.contains("callback registration site"));
-    assert!(prompt.contains("Investigate every listed missing-evidence item"));
-    assert!(prompt.contains("never hedge with Kinda Slop"));
+    let mut review = SemanticMethodReview {
+        tier: crate::types::FindingTier::Clean,
+        pattern: crate::product_contract::SlopPattern::None,
+        intent: "Normalize input.".to_string(),
+        reason: "Direct transformation.".to_string(),
+        evidence: vec![],
+        necessity_check: "Direct transformation.".to_string(),
+        contract_status: "required".to_string(),
+        contract_impact: "Required.".to_string(),
+        dependency_impact: "Used.".to_string(),
+        simplification: "none".to_string(),
+        change_scope: "none".to_string(),
+        behavior_status: "preserved".to_string(),
+        missing_evidence: vec![],
+    };
+    assert!(!requires_verification_pass(&method, &review, false, None));
+    review.tier = crate::types::FindingTier::Slop;
+    assert!(requires_verification_pass(&method, &review, false, None));
 }
 
 #[test]
@@ -283,20 +274,6 @@ fn unresolved_boundary_requirements_override_a_clean_model_verdict() {
 
 #[test]
 fn exported_whole_method_removal_becomes_unresolved() {
-    let method = MethodRecord {
-        name: "public_helper".to_string(),
-        file_path: "src/api.py".to_string(),
-        source: "def public_helper():\n    return 1\n".to_string(),
-        loc: 2,
-        param_count: 0,
-        start_line: 1,
-        end_line: 2,
-        is_exported: true,
-        language: "python".to_string(),
-        nesting_depth: 0,
-        references: vec![],
-        real_ref_count: 0,
-    };
     let review = SemanticMethodReview {
         tier: crate::types::FindingTier::Slop,
         pattern: crate::product_contract::SlopPattern::CeremonialLogic,
@@ -313,11 +290,29 @@ fn exported_whole_method_removal_becomes_unresolved() {
         missing_evidence: vec![],
     };
 
-    let private_review = super::enforce_exported_change_scope(review.clone(), &method, true);
+    let private_review = super::enforce_exported_change_scope(review.clone(), true, true, false);
     assert_eq!(private_review.tier, crate::types::FindingTier::Slop);
     assert_eq!(private_review.change_scope, "whole_method");
 
-    let public_review = super::enforce_exported_change_scope(review, &method, false);
+    let private_pkg_export =
+        super::enforce_exported_change_scope(review.clone(), false, false, false);
+    assert_eq!(private_pkg_export.tier, crate::types::FindingTier::Slop);
+    assert_eq!(private_pkg_export.change_scope, "whole_method");
+
+    let returned = super::enforce_exported_change_scope(review.clone(), false, false, true);
+    assert_eq!(returned.tier, crate::types::FindingTier::Unresolved);
+    assert!(
+        returned
+            .reason
+            .contains("compiler-resolved returned callable")
+    );
+    let mut local_edit = review.clone();
+    local_edit.change_scope = "local".to_string();
+    assert_eq!(
+        super::enforce_exported_change_scope(local_edit, false, false, true).tier,
+        crate::types::FindingTier::Slop,
+    );
+    let public_review = super::enforce_exported_change_scope(review, true, false, false);
     assert_eq!(public_review.tier, crate::types::FindingTier::Unresolved);
     assert_eq!(public_review.change_scope, "none");
     assert!(public_review.missing_evidence[0].contains("external consumers"));

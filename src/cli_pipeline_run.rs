@@ -1,8 +1,22 @@
 use super::{env, io, llm, stats};
 use crate::report_types::RunReport;
 use indicatif::ProgressStyle;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::io::{Error as IoError, ErrorKind};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewScope {
+    pub diff: Option<String>,
+    pub only: Vec<String>,
+}
+
+impl ReviewScope {
+    pub fn is_scoped(&self) -> bool {
+        self.diff.is_some() || !self.only.is_empty()
+    }
+}
 
 fn build_progress_style() -> Result<ProgressStyle, String> {
     ProgressStyle::default_bar()
@@ -93,6 +107,154 @@ pub(super) fn journal_path_for_target(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     resolved_target.hash(&mut hasher);
     report_path.with_file_name(format!(".sniff-journal-{:016x}.jsonl", hasher.finish()))
+}
+
+pub(super) fn journal_path_for_scope(
+    target_path: &Path,
+    report_path: &Path,
+    scope: &ReviewScope,
+    review_files: &[crate::types::FileRecord],
+) -> PathBuf {
+    if !scope.is_scoped() {
+        return journal_path_for_target(target_path, report_path);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scope.diff.hash(&mut hasher);
+    let mut sorted_only = scope.only.clone();
+    sorted_only.sort();
+    sorted_only.hash(&mut hasher);
+    let mut sorted_files = review_files
+        .iter()
+        .map(|file| file.file_path.as_str())
+        .collect::<Vec<_>>();
+    sorted_files.sort_unstable();
+    sorted_files.hash(&mut hasher);
+    report_path.with_file_name(format!(
+        ".sniff-journal-scope-{:016x}.jsonl",
+        hasher.finish()
+    ))
+}
+
+fn normalized_repo_relative_path(repository_root: &Path, path: &Path) -> String {
+    let canonical_root = strip_windows_verbatim_prefix(
+        std::fs::canonicalize(repository_root).unwrap_or_else(|_| repository_root.to_path_buf()),
+    );
+    let resolved = if path.is_absolute() {
+        strip_windows_verbatim_prefix(
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        )
+    } else {
+        let joined = canonical_root.join(path);
+        strip_windows_verbatim_prefix(std::fs::canonicalize(&joined).unwrap_or(joined))
+    };
+    let relative = resolved
+        .strip_prefix(&canonical_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    relative
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn git_changed_files(repository_root: &Path, base_rev: &str) -> Result<HashSet<String>, String> {
+    let verify = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["rev-parse", "--verify", "--quiet", base_rev])
+        .output()
+        .map_err(|err| format!("failed to run git for --diff {base_rev}: {err}"))?;
+    if !verify.status.success() {
+        return Err(format!(
+            "invalid git revision `{base_rev}` for --diff in {}",
+            repository_root.display()
+        ));
+    }
+
+    let diff = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["diff", "--name-only", "--diff-filter=ACMRT", base_rev])
+        .output()
+        .map_err(|err| format!("failed to run git diff against `{base_rev}`: {err}"))?;
+    if !diff.status.success() {
+        return Err(format!(
+            "git diff against `{base_rev}` failed: {}",
+            String::from_utf8_lossy(&diff.stderr).trim()
+        ));
+    }
+    let mut changed = String::from_utf8_lossy(&diff.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.replace('\\', "/").trim_start_matches("./").to_string())
+        .collect::<HashSet<_>>();
+
+    if let Ok(untracked) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .output()
+        && untracked.status.success()
+    {
+        for line in String::from_utf8_lossy(&untracked.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            changed.insert(line.replace('\\', "/").trim_start_matches("./").to_string());
+        }
+    }
+    Ok(changed)
+}
+
+pub(super) fn filter_files_for_scope(
+    repository_root: &Path,
+    all_files: &[crate::types::FileRecord],
+    scope: &ReviewScope,
+) -> Result<Vec<crate::types::FileRecord>, String> {
+    if !scope.is_scoped() {
+        return Ok(all_files.to_vec());
+    }
+
+    let diff_paths = scope
+        .diff
+        .as_deref()
+        .map(|rev| git_changed_files(repository_root, rev))
+        .transpose()?;
+    let only_prefixes = scope
+        .only
+        .iter()
+        .map(|raw| normalized_repo_relative_path(repository_root, Path::new(raw)))
+        .collect::<Vec<_>>();
+
+    let mut selected = Vec::new();
+    for file in all_files {
+        let rel = normalized_repo_relative_path(repository_root, Path::new(&file.file_path));
+        if let Some(changed) = diff_paths.as_ref()
+            && !changed.contains(&rel)
+            && !changed.iter().any(|item| item.eq_ignore_ascii_case(&rel))
+        {
+            continue;
+        }
+        if !only_prefixes.is_empty()
+            && !only_prefixes.iter().any(|prefix| {
+                prefix.is_empty()
+                    || rel == *prefix
+                    || rel.starts_with(&format!("{prefix}/"))
+                    || (cfg!(windows)
+                        && (rel.eq_ignore_ascii_case(prefix)
+                            || rel
+                                .to_ascii_lowercase()
+                                .starts_with(&format!("{}/", prefix.to_ascii_lowercase()))))
+            })
+        {
+            continue;
+        }
+        selected.push(file.clone());
+    }
+    Ok(selected)
 }
 
 fn format_journal_status(
@@ -186,7 +348,14 @@ pub async fn resume(
         .into());
     }
 
-    run(path, skip_dotenv, assume_yes, budget_usd).await
+    run(
+        path,
+        skip_dotenv,
+        assume_yes,
+        budget_usd,
+        &ReviewScope::default(),
+    )
+    .await
 }
 
 fn strip_windows_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
@@ -215,7 +384,18 @@ async fn build_run_report(
     execution: llm::ReviewExecutionContext<'_>,
 ) -> Result<(RunReport, bool, Vec<crate::types::FileRecord>), Box<dyn std::error::Error>> {
     let compiler_methods_expected = file_records.iter().map(|file| file.methods.len()).sum();
-    let compiler_methods_covered = execution.compiler_method_contexts.len();
+    let compiler_methods_covered = file_records
+        .iter()
+        .flat_map(|file| &file.methods)
+        .filter(|method| {
+            let key = crate::semantic_method_join::method_context_key(
+                &method.file_path,
+                &method.name,
+                method.start_line,
+            );
+            execution.compiler_method_contexts.contains_key(&key)
+        })
+        .count();
     let review = llm::prepare_review_artifacts(path, config, file_records, execution).await?;
 
     let mut stats = stats::generate_stats(stats::StatsInput {
@@ -260,10 +440,10 @@ pub async fn run(
     skip_dotenv: bool,
     assume_yes: bool,
     budget_usd: Option<f64>,
+    scope: &ReviewScope,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     let target_path = std::path::Path::new(path);
     let report_path = report_path_for_target(target_path);
-    let journal_path = journal_path_for_target(target_path, &report_path);
     env::load_working_dir_env(skip_dotenv).map_err(IoError::other)?;
     env::load_target_env(target_path, skip_dotenv).map_err(IoError::other)?;
     let config = crate::config_loader::resolve_config(target_path)
@@ -277,18 +457,39 @@ pub async fn run(
     crate::roles::clear_file_role_cache();
 
     eprintln!("Scanning source files...");
-    let mut file_records = scan_target(path, &config, &semantic_cache)
+    let all_file_records = scan_target(path, &config, &semantic_cache)
         .await
         .map_err(|err| IoError::other(format!("file scan failed: {err}")))?;
 
-    if file_records.is_empty() {
+    if all_file_records.is_empty() {
         return Err(IoError::new(
             ErrorKind::InvalidInput,
             "No supported source files found. Sniff currently handles Rust, Python, JavaScript/TypeScript, Go, and Kotlin.",
         )
         .into());
     }
-    eprintln!("{}", source_inventory_summary(&file_records));
+    let mut file_records = filter_files_for_scope(&repository_root, &all_file_records, scope)
+        .map_err(|err| IoError::new(ErrorKind::InvalidInput, err))?;
+    if scope.is_scoped() {
+        let total_methods: usize = all_file_records.iter().map(|f| f.methods.len()).sum();
+        let scoped_methods: usize = file_records.iter().map(|f| f.methods.len()).sum();
+        eprintln!(
+            "Scoped review: reviewing {} of {} files ({} of {} methods) with full-repository indexing.",
+            file_records.len(),
+            all_file_records.len(),
+            scoped_methods,
+            total_methods
+        );
+        if file_records.is_empty() {
+            eprintln!(
+                "No supported files matched the requested --diff / --only scope. Skipping LLM review."
+            );
+            return Ok(0);
+        }
+    } else {
+        eprintln!("{}", source_inventory_summary(&file_records));
+    }
+    let journal_path = journal_path_for_scope(target_path, &report_path, scope, &file_records);
     let estimate = super::preflight::ScanEstimate::from_files(&file_records);
     super::preflight::print_scan_cost_summary(&estimate);
     super::preflight::confirm_expensive_scan(&estimate, assume_yes)?;
@@ -310,7 +511,7 @@ pub async fn run(
     }
     eprintln!("Building compiler semantic index...");
     let compiler_method_evidence =
-        super::preflight::build_compiler_method_contexts(&repository_root, &file_records)
+        super::preflight::build_compiler_method_contexts(&repository_root, &all_file_records)
             .await
             .map_err(|err| IoError::other(format!("compiler semantic indexing failed: {err}")))?;
     let proof_commands =
@@ -338,8 +539,10 @@ pub async fn run(
             semantic_cache: &semantic_cache,
             budget_usd,
             compiler_method_contexts: &compiler_method_evidence.contexts,
+            compiler_returned_callables: &compiler_method_evidence.returned_callables,
             compiler_method_references: &compiler_method_evidence.references,
             repository_root: &repository_root,
+            extra_context_files: &all_file_records,
             proof_test_command: proof_commands.test_command.as_deref(),
             proof_differential_command: proof_commands.differential_command.as_deref(),
         },
@@ -517,5 +720,124 @@ mod tests {
         assert!(rendered.contains("Remaining: 6 (1 retryable)"));
         assert!(rendered.contains("Usage so far: 100 input, 60 cached input, 20 output tokens"));
         assert_eq!(rendered.lines().count(), 7);
+    }
+
+    #[test]
+    fn scope_filter_selects_only_matching_files_and_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "sniff-scope-only-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("src/core")).unwrap();
+        fs::create_dir_all(root.join("src/ui")).unwrap();
+        let a = root.join("src/core/a.ts");
+        let b = root.join("src/ui/b.ts");
+        fs::write(&a, "export function a() { return 1; }\n").unwrap();
+        fs::write(&b, "export function b() { return 2; }\n").unwrap();
+        let files = vec![
+            FileRecord {
+                file_path: a.to_string_lossy().to_string(),
+                source: String::new(),
+                language: "typescript".to_string(),
+                methods: Vec::new(),
+            },
+            FileRecord {
+                file_path: b.to_string_lossy().to_string(),
+                source: String::new(),
+                language: "typescript".to_string(),
+                methods: Vec::new(),
+            },
+        ];
+
+        let scope = super::ReviewScope {
+            diff: None,
+            only: vec!["src/core".to_string()],
+        };
+        let selected = super::filter_files_for_scope(&root, &files, &scope).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].file_path.ends_with("a.ts"));
+
+        let report = root.join("sniff-report.md");
+        let scoped_journal = super::journal_path_for_scope(&root, &report, &scope, &selected);
+        assert_ne!(scoped_journal, root.join(".sniff-journal.jsonl"));
+        assert!(
+            scoped_journal
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".sniff-journal-scope-"))
+        );
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn scope_filter_uses_git_diff_against_base_revision() {
+        let root = std::env::temp_dir().join(format!(
+            "sniff-scope-diff-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "sniff@example.com"]);
+        git(&["config", "user.name", "Sniff Test"]);
+        let unchanged = root.join("src/unchanged.ts");
+        let modified = root.join("src/modified.ts");
+        fs::write(&unchanged, "export function keep() { return 1; }\n").unwrap();
+        fs::write(&modified, "export function orig() { return 2; }\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial"]);
+
+        fs::write(&modified, "export function orig() { return 3; }\n").unwrap();
+        let files = vec![
+            FileRecord {
+                file_path: unchanged.to_string_lossy().to_string(),
+                source: String::new(),
+                language: "typescript".to_string(),
+                methods: Vec::new(),
+            },
+            FileRecord {
+                file_path: modified.to_string_lossy().to_string(),
+                source: String::new(),
+                language: "typescript".to_string(),
+                methods: Vec::new(),
+            },
+        ];
+
+        let scope = super::ReviewScope {
+            diff: Some("HEAD".to_string()),
+            only: Vec::new(),
+        };
+        let selected = super::filter_files_for_scope(&root, &files, &scope).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].file_path.ends_with("modified.ts"));
+
+        let bad_scope = super::ReviewScope {
+            diff: Some("nonexistent-rev-xyz".to_string()),
+            only: Vec::new(),
+        };
+        let err = super::filter_files_for_scope(&root, &files, &bad_scope).unwrap_err();
+        assert!(err.contains("invalid git revision"));
+
+        fs::remove_dir_all(root).ok();
     }
 }
