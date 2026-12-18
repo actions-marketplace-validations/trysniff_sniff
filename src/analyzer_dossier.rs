@@ -55,6 +55,7 @@ pub(super) struct DossierRepositoryIndex<'a> {
     numbered_files: HashMap<String, Arc<str>>,
     test_runner_methods: HashSet<(String, usize)>,
     private_js_ts_package_files: HashSet<String>,
+    twins_by_method: HashMap<TwinMethodKey, Vec<StructuralTwin>>,
 }
 
 impl<'a> DossierRepositoryIndex<'a> {
@@ -264,6 +265,8 @@ pub(super) fn build_dossier_repository_index<'a>(
         }
     }
 
+    let twins_by_method = build_structural_twin_index(file_records, &test_runner_methods);
+
     DossierRepositoryIndex {
         graph,
         file_records,
@@ -279,6 +282,7 @@ pub(super) fn build_dossier_repository_index<'a>(
         numbered_files,
         test_runner_methods,
         private_js_ts_package_files,
+        twins_by_method,
     }
 }
 
@@ -1050,6 +1054,8 @@ use repository::*;
 
 #[path = "analyzer_dossier_proofs.rs"]
 mod proofs;
+#[path = "analyzer_dossier_twins.rs"]
+mod twins;
 #[path = "analyzer_dossier_unused_params.rs"]
 mod unused_params;
 pub(super) use proofs::{
@@ -1057,6 +1063,7 @@ pub(super) use proofs::{
     rejected_non_exhaustive_duplicate_branch,
 };
 use proofs::{is_lexical_call_site, python_stale_discard_signature_proof};
+use twins::{StructuralTwin, TwinMethodKey, build_structural_twin_index};
 use unused_params::unused_method_parameters;
 
 fn git_history(graph: &SymbolGraph, file_path: &str, method_name: &str) -> (String, bool) {

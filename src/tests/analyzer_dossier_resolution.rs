@@ -1423,3 +1423,285 @@ fn unused_parameter_observation_covers_languages_without_false_positives() {
         kt_dossier.context
     );
 }
+
+#[test]
+fn structural_twin_slicer_detects_boilerplate_twins_and_cross_file_guard_drift() {
+    let put_source = r#"export async function putKvViaStateGateway(env: Env, key: string, value: string) {
+  const response = await invokeStateGateway(env, "/kv/put", { key, value });
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`State gateway put failed (${response.status}): ${body}`);
+  }
+  const parsed = await response.json();
+  if (!parsed || parsed.ok !== true) {
+    throw new Error("State gateway put returned invalid payload");
+  }
+  return parsed.result;
+}"#;
+    let delete_source = r#"export async function deleteKvViaStateGateway(env: Env, targetKey: string, reason: string) {
+  const reply = await invokeStateGateway(env, "/kv/delete", { targetKey, reason });
+  if (!reply.ok) {
+    const text = await reply.text();
+    throw new Error(`State gateway delete failed (${reply.status}): ${text}`);
+  }
+  const data = await reply.json();
+  if (!data || data.ok !== true) {
+    throw new Error("State gateway delete returned invalid payload");
+  }
+  return data.result;
+}"#;
+    let unrelated_source = r#"export function clampTimeoutMs(raw: number, minMs: number, maxMs: number) {
+  if (!Number.isFinite(raw)) {
+    return minMs;
+  }
+  const rounded = Math.trunc(raw);
+  if (rounded < minMs) {
+    return minMs;
+  }
+  return rounded > maxMs ? maxMs : rounded;
+}"#;
+    let put_method = MethodRecord {
+        name: "putKvViaStateGateway".to_string(),
+        file_path: "src/gateway.ts".to_string(),
+        source: put_source.to_string(),
+        loc: put_source.lines().count(),
+        param_count: 3,
+        start_line: 1,
+        end_line: put_source.lines().count(),
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 1,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let delete_start = put_method.end_line + 2;
+    let delete_method = MethodRecord {
+        name: "deleteKvViaStateGateway".to_string(),
+        file_path: "src/gateway.ts".to_string(),
+        source: delete_source.to_string(),
+        loc: delete_source.lines().count(),
+        param_count: 3,
+        start_line: delete_start,
+        end_line: delete_start + delete_source.lines().count() - 1,
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 1,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let unrelated_start = delete_method.end_line + 2;
+    let unrelated_method = MethodRecord {
+        name: "clampTimeoutMs".to_string(),
+        file_path: "src/gateway.ts".to_string(),
+        source: unrelated_source.to_string(),
+        loc: unrelated_source.lines().count(),
+        param_count: 3,
+        start_line: unrelated_start,
+        end_line: unrelated_start + unrelated_source.lines().count() - 1,
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 1,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let gateway_file = FileRecord {
+        file_path: "src/gateway.ts".to_string(),
+        source: format!("{put_source}\n\n{delete_source}\n\n{unrelated_source}\n"),
+        language: "typescript".to_string(),
+        methods: vec![
+            put_method.clone(),
+            delete_method.clone(),
+            unrelated_method.clone(),
+        ],
+    };
+
+    // Cross-file drifted twin: handleRollback mirrors handleUpdate but is missing the bearer auth guard.
+    let update_route = r#"export async function handleUpdateRoute(request: Request, env: Env) {
+  const secret = resolveSecret(env);
+  if (!secret) {
+    return jsonResponse({ ok: false, error: "missing_secret" }, 500);
+  }
+  if (!isAuthorizedBearer(request, secret)) {
+    return jsonResponse({ ok: false, error: "unauthorized" }, 401);
+  }
+  if (!env.GATEWAY) {
+    return jsonResponse({ ok: false, error: "gateway_required" }, 503);
+  }
+  const body = await request.json();
+  const result = await applyMutation(env, "update", body);
+  return jsonResponse({ ok: true, result }, 200);
+}"#;
+    let rollback_route = r#"export async function handleRollbackRoute(request: Request, env: Env) {
+  const secret = resolveSecret(env);
+  if (!secret) {
+    return jsonResponse({ ok: false, error: "missing_secret" }, 500);
+  }
+  if (!env.GATEWAY) {
+    return jsonResponse({ ok: false, error: "gateway_required" }, 503);
+  }
+  const body = await request.json();
+  const result = await applyMutation(env, "rollback", body);
+  return jsonResponse({ ok: true, result }, 200);
+}"#;
+    let update_method = MethodRecord {
+        name: "handleUpdateRoute".to_string(),
+        file_path: "src/routes/update.ts".to_string(),
+        source: update_route.to_string(),
+        loc: update_route.lines().count(),
+        param_count: 2,
+        start_line: 1,
+        end_line: update_route.lines().count(),
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 1,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let rollback_method = MethodRecord {
+        name: "handleRollbackRoute".to_string(),
+        file_path: "src/routes/rollback.ts".to_string(),
+        source: rollback_route.to_string(),
+        loc: rollback_route.lines().count(),
+        param_count: 2,
+        start_line: 1,
+        end_line: rollback_route.lines().count(),
+        is_exported: true,
+        language: "typescript".to_string(),
+        nesting_depth: 1,
+        references: Vec::new(),
+        real_ref_count: 0,
+    };
+    let update_file = FileRecord {
+        file_path: update_method.file_path.clone(),
+        source: update_route.to_string(),
+        language: "typescript".to_string(),
+        methods: vec![update_method],
+    };
+    let rollback_file = FileRecord {
+        file_path: rollback_method.file_path.clone(),
+        source: rollback_route.to_string(),
+        language: "typescript".to_string(),
+        methods: vec![rollback_method.clone()],
+    };
+
+    let all_files = vec![gateway_file.clone(), update_file, rollback_file.clone()];
+    let graph = SymbolGraph::new(".");
+
+    let put_dossier = build_method_dossier(&gateway_file, &put_method, &graph, &all_files, vec![]);
+    assert!(
+        put_dossier
+            .context
+            .contains("structural twin observation (boilerplate):"),
+        "expected boilerplate twin observation for putKvViaStateGateway:\n{}",
+        put_dossier.context
+    );
+    assert!(
+        put_dossier.context.contains("deleteKvViaStateGateway")
+            && put_dossier.context.contains("\"/kv/put\"")
+            && put_dossier.context.contains("\"/kv/delete\""),
+        "expected sibling name and literal diff:\n{}",
+        put_dossier.context
+    );
+
+    let unrelated_dossier =
+        build_method_dossier(&gateway_file, &unrelated_method, &graph, &all_files, vec![]);
+    assert!(
+        !unrelated_dossier
+            .context
+            .contains("structural twin observation"),
+        "unrelated method should have no twin observation:\n{}",
+        unrelated_dossier.context
+    );
+
+    let rollback_dossier =
+        build_method_dossier(&rollback_file, &rollback_method, &graph, &all_files, vec![]);
+    assert!(
+        rollback_dossier
+            .context
+            .contains("structural twin observation (control-flow/guard drift):"),
+        "expected cross-file guard drift observation for handleRollbackRoute:\n{}",
+        rollback_dossier.context
+    );
+    assert!(
+        rollback_dossier.context.contains("handleUpdateRoute")
+            && rollback_dossier
+                .context
+                .contains("sibling has 1 extra if/guard")
+            && rollback_dossier.context.contains("sibling excerpt:"),
+        "expected cross-file guard details and sibling excerpt:\n{}",
+        rollback_dossier.context
+    );
+}
+
+#[test]
+#[ignore = "set SNIFF_LIVE_TWINS_REPO to inspect structural twins and guard drift on a real repo without LLM calls"]
+fn live_repository_reports_structural_twins_and_drift() {
+    let repo = std::env::var("SNIFF_LIVE_TWINS_REPO")
+        .expect("set SNIFF_LIVE_TWINS_REPO to a repository path");
+    let config =
+        crate::config_loader::resolve_config(std::path::Path::new(&repo)).expect("resolve config");
+    let paths = crate::walker::walk(&repo, &config).expect("walk project");
+    let mut files = Vec::new();
+    for path in paths {
+        if let Ok(record) = crate::parser::parse_file_checked(&path) {
+            files.push(record);
+        }
+    }
+    let mut test_runner_methods = std::collections::HashSet::new();
+    for file in &files {
+        let lower = file.file_path.to_lowercase();
+        for line in crate::scorer::method::cfg_test_method_lines(file) {
+            test_runner_methods.insert((lower.clone(), line));
+        }
+    }
+    let started = std::time::Instant::now();
+    let twins = super::super::twins::build_structural_twin_index(&files, &test_runner_methods);
+    let elapsed_ms = started.elapsed().as_millis();
+    let total_methods: usize = files.iter().map(|file| file.methods.len()).sum();
+    let mut boilerplate = 0usize;
+    let mut drift = 0usize;
+    let mut rows = Vec::new();
+    for ((path, name, line), entries) in &twins {
+        for twin in entries {
+            match twin.kind {
+                super::super::twins::TwinKind::Boilerplate => boilerplate += 1,
+                super::super::twins::TwinKind::GuardDrift => drift += 1,
+            }
+            rows.push((
+                if twin.kind == super::super::twins::TwinKind::GuardDrift {
+                    "DRIFT"
+                } else {
+                    "TWIN "
+                },
+                twin.similarity_pct,
+                path.clone(),
+                *line,
+                name.clone(),
+                twin.sibling_file.clone(),
+                twin.sibling_start_line,
+                twin.sibling_name.clone(),
+                twin.guard_drift_details.clone().unwrap_or_default(),
+                twin.diff_summary.clone(),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| {
+        a.0.cmp(b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    eprintln!(
+        "TWINS AUDIT: repo={repo} files={} methods={} matched_methods={} boilerplate_edges={} drift_edges={} elapsed_ms={elapsed_ms}",
+        files.len(),
+        total_methods,
+        twins.len(),
+        boilerplate,
+        drift
+    );
+    for row in rows.iter().take(40) {
+        eprintln!(
+            "  [{}] {:>3}% {}:{} `{}` <-> {}:{} `{}` | {} | {}",
+            row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9
+        );
+    }
+}
