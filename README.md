@@ -114,12 +114,12 @@ This example follows Sniff's Markdown report structure, grounded in a real Bumpk
 - **Verdict:** `Slop`
 - **Pattern:** `duplicated_semantics`
 - **Verification:** Verified edit (`P1 compiler validated`)
-- **Proof level:** `P1 compiler validated`
 - **Lines:** `42-45`
 - **Mechanism:** The condition appears to distinguish an optional-to-required transition, but both paths return `True`.
+- **Contract boundary:** The internal simplification preserves the callable signature and contract.
 - **Counterfactual:** Return `True` directly.
 - **Exact evidence:**
-  - lines `42-45`:
+  - `src/bumpkin/analysis/finding_python_parameter_compat.py` :: `is_breaking_optional_transition` lines `42-45`:
     ```text
     if is_optional_param(old_token) and not is_optional_param(new_token):
         return True
@@ -127,7 +127,7 @@ This example follows Sniff's Markdown report structure, grounded in a real Bumpk
     ```
 ```
 
-Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
+Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification, ranked verified edits first. Dossier-evidenced cross-file behavioral or guard divergences across structural twin implementations appear in a dedicated top-level **Cross-File Contract Drift (Advisory)** section so you can confirm which sibling is canonical before reconciling. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
 
 The preview combines output from the offline fixture smoke test with the real
 Bumpkin finding above.
@@ -283,10 +283,11 @@ differential_command = ["python", "scripts", "behavior_probe.py"]
 The original and edited snapshots run through an isolated worker. On Windows,
 Sniff isolates pinned indexers and proof commands natively using AppContainer
 and Job Objects (with `SNIFF_SANDBOX_RUNNER` available as an optional custom
-runner override). Missing commands, failing baselines, output differences, or
-unavailable platform isolation downgrade the finding's proof status to
-**Advisory — manual verification needed** rather than executing repository code
-unsandboxed on the host.
+runner override). Missing commands, already-failing baselines, or unavailable
+platform isolation keep the finding as **Advisory — manual verification needed**
+rather than executing repository code unsandboxed on the host; failing tests on
+a passing baseline, changed differential output, or public contract breakage
+reject the proposed edit under **Rejected by Checks**.
 
 Every eligible method is reviewed. Supported source languages are Rust, Python,
 JavaScript, TypeScript, Go, and Kotlin/JVM. Android/KMP Gradle projects are
@@ -319,13 +320,19 @@ Tune these with `SNIFF_LLM_MAX_ATTEMPTS`, `SNIFF_LLM_RETRY_BUDGET_SECS`, and
 
 ## Reliability Contract
 
-Static analysis and pinned compiler indexers supply repository evidence and
-graph context. Each eligible method goes through a balanced primary review pass,
-with a focused verification pass run on flagged candidates (clean methods finish
-in one pass). Cross-method synthesis is opt-in via `SNIFF_ENABLE_SYNTHESIS=1`.
-Each method returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
-A reported finding includes exact source evidence, a recognized slop pattern,
-and a concrete behavior-preserving simplification, along with an explicit
+Static analysis, pinned compiler indexers, and deterministic whole-repository
+dossier analyses supply repository evidence and graph context—including
+cross-file AST structural twins and guard drift, entrypoint reachability (dead
+internal and transitive test-only subgraphs), multi-hop forwarding chains and
+single-implementation abstraction payoff, scattered workflow state machines and
+boolean flag soup, unused parameters, and bottom-up interprocedural callee
+behavioral summaries. Each eligible method goes through a balanced primary
+review pass, with a focused verification pass run on flagged candidates (clean
+methods finish in one pass). Cross-method synthesis is opt-in via
+`SNIFF_ENABLE_SYNTHESIS=1`. Each method returns `Slop`, `Kinda Slop`, `Clean`,
+or `Unresolved`. A reported finding includes exact source evidence, a
+recognized pattern (including dossier-evidenced `contract_drift`), and a
+concrete simplification or reconciliation plan, along with an explicit
 verification status (`Verified edit` or `Advisory — manual verification needed`).
 
 Parsing, configuration, transport, response validation, incomplete coverage,
