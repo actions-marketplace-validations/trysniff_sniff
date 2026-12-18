@@ -685,6 +685,14 @@ pub(super) fn render_repository_facts(
         || has_compatibility_contract;
     let returned_member_has_external_contract =
         returned_member_evidence.is_some() && !private_js_ts_package;
+    let reachability_finding = lookup_reachability_finding(index, file, method);
+    let closed_world_dead_internal_subgraph = matches!(
+        reachability_finding,
+        Some(ReachabilityFinding::DeadInternalSubgraph {
+            has_exported_root: false,
+            ..
+        })
+    );
     let repository_private_unused_candidate = !compiler_returned_surface
         && returned_member_evidence.is_none()
         && !inline_callback
@@ -693,7 +701,7 @@ pub(super) fn render_repository_facts(
         && !role_based_consumer
         && !repository_external_visibility
         && !owner_has_repository_external_visibility
-        && effective_real_ref_count == 0
+        && (effective_real_ref_count == 0 || closed_world_dead_internal_subgraph)
         && lexical_call_sites.is_empty()
         && test_usage.is_empty()
         && seam_usage.is_empty()
@@ -806,6 +814,22 @@ pub(super) fn render_repository_facts(
         for twin in twins {
             facts.push(twin.render());
         }
+    }
+    if let Some(reachability) = reachability_finding {
+        facts.push(reachability.render());
+    }
+    if let Some(chain_findings) = lookup_chain_findings(index, file, method) {
+        for finding in chain_findings {
+            facts.push(finding.render());
+        }
+    }
+    if let Some(state_findings) = lookup_state_machine_findings(index, file, method) {
+        for finding in state_findings {
+            facts.push(finding.render());
+        }
+    }
+    if let Some(callee_summaries) = lookup_callee_summaries(index, file, method) {
+        facts.push(render_callee_summaries(callee_summaries));
     }
 
     RepositoryFacts {

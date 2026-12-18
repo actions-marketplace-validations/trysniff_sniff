@@ -1705,3 +1705,255 @@ fn live_repository_reports_structural_twins_and_drift() {
         );
     }
 }
+
+#[test]
+#[ignore = "set SNIFF_LIVE_DOSSIER_REPO to inspect reachability, call chains, and abstraction payoff offline"]
+fn live_repository_reports_reachability_and_chains() {
+    let repo = std::env::var("SNIFF_LIVE_DOSSIER_REPO")
+        .expect("set SNIFF_LIVE_DOSSIER_REPO to a repository path");
+    let config =
+        crate::config_loader::resolve_config(std::path::Path::new(&repo)).expect("resolve config");
+    let paths = crate::walker::walk(&repo, &config).expect("walk files");
+    let context_paths = crate::walker::walk_evidence(&repo, &config).expect("walk context files");
+    let mut files = Vec::new();
+    for path in paths {
+        if let Ok(record) = crate::parser::parse_file_checked(&path) {
+            files.push(record);
+        }
+    }
+    let mut context_files = files.clone();
+    let seen = files
+        .iter()
+        .map(|f| f.file_path.to_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    for path in context_paths {
+        if !seen.contains(&path.to_lowercase())
+            && let Ok(record) = crate::parser::parse_file_checked(&path)
+        {
+            context_files.push(record);
+        }
+    }
+    let mut graph = SymbolGraph::new(&repo);
+    for file in &context_files {
+        if let Ok(symbols) = crate::parser::parse_file_symbols_checked(&file.file_path) {
+            graph.add_file(symbols);
+        }
+    }
+    graph.resolve_all();
+    let snapshot = context_files.clone();
+    crate::callgraph::build_references_with_context(&mut context_files, &snapshot, &graph);
+    let started = std::time::Instant::now();
+    let index = super::super::build_dossier_repository_index(&graph, &context_files);
+    let elapsed_ms = started.elapsed().as_millis();
+
+    let mut reach_rows = index
+        .reachability_by_method
+        .iter()
+        .map(|((path, name, line), finding)| {
+            format!("{path}:{line} `{name}` => {}", finding.render())
+        })
+        .collect::<Vec<_>>();
+    reach_rows.sort();
+
+    let mut chain_rows = Vec::new();
+    let mut multi_hop = 0usize;
+    let mut pass_through = 0usize;
+    let mut single_impl = 0usize;
+    for ((path, name, line), items) in &index.chains_by_method {
+        for item in items {
+            match item {
+                super::super::chains::ChainFinding::MultiHopForwardingChain { .. } => {
+                    multi_hop += 1
+                }
+                super::super::chains::ChainFinding::InternalPassThroughWrapper { .. } => {
+                    pass_through += 1
+                }
+                super::super::chains::ChainFinding::SingleImplAbstraction { .. } => {
+                    single_impl += 1
+                }
+            }
+            chain_rows.push(format!("{path}:{line} `{name}` => {}", item.render()));
+        }
+    }
+    chain_rows.sort();
+
+    eprintln!(
+        "REACHABILITY & CHAINS AUDIT: repo={repo} files={} context_files={} reachability={} multi_hop_chains={} internal_pass_through={} single_impl_abstractions={} elapsed_ms={elapsed_ms}",
+        files.len(),
+        context_files.len(),
+        reach_rows.len(),
+        multi_hop,
+        pass_through,
+        single_impl
+    );
+    eprintln!("--- REACHABILITY (first 25) ---");
+    for row in reach_rows.iter().take(25) {
+        eprintln!("  {row}");
+    }
+    eprintln!("--- CHAINS & ABSTRACTIONS (first 35) ---");
+    for row in chain_rows.iter().take(35) {
+        eprintln!("  {row}");
+    }
+}
+
+#[test]
+fn closed_world_dead_internal_subgraph_enables_private_unused_adjudication() {
+    let source = "def _dead_entry():\n    return _dead_leaf()\n\ndef _dead_leaf():\n    return 1\n";
+    let dead_entry = MethodRecord {
+        name: "_dead_entry".to_string(),
+        file_path: "src/app/job.py".to_string(),
+        source: "def _dead_entry():\n    return _dead_leaf()".to_string(),
+        loc: 2,
+        param_count: 0,
+        start_line: 1,
+        end_line: 2,
+        is_exported: false,
+        language: "python".to_string(),
+        nesting_depth: 0,
+        references: vec![],
+        real_ref_count: 0,
+    };
+    let dead_leaf = MethodRecord {
+        name: "_dead_leaf".to_string(),
+        file_path: "src/app/job.py".to_string(),
+        source: "def _dead_leaf():\n    return 1".to_string(),
+        loc: 2,
+        param_count: 0,
+        start_line: 4,
+        end_line: 5,
+        is_exported: false,
+        language: "python".to_string(),
+        nesting_depth: 0,
+        references: vec![crate::types::Reference {
+            file_path: "src/app/job.py".to_string(),
+            line: 2,
+            snippet: "return _dead_leaf()".to_string(),
+        }],
+        real_ref_count: 1,
+    };
+    let file = FileRecord {
+        file_path: "src/app/job.py".to_string(),
+        source: source.to_string(),
+        language: "python".to_string(),
+        methods: vec![dead_entry, dead_leaf.clone()],
+    };
+    let graph = SymbolGraph::new(".");
+    let dossier = build_method_dossier(
+        &file,
+        &dead_leaf,
+        &graph,
+        std::slice::from_ref(&file),
+        Vec::new(),
+    );
+
+    assert!(
+        dossier
+            .context
+            .contains("entrypoint reachability: dead internal subgraph"),
+        "expected dead internal subgraph fact:\n{}",
+        dossier.context
+    );
+    assert!(
+        dossier.repository_private_unused_candidate,
+        "closed-world dead internal subgraph with 0 exported roots should allow unused adjudication"
+    );
+}
+
+#[test]
+#[ignore = "set SNIFF_LIVE_DOSSIER_REPO to inspect state machines and interprocedural callee summaries offline"]
+fn live_repository_reports_state_machines_and_summaries() {
+    let repo = std::env::var("SNIFF_LIVE_DOSSIER_REPO")
+        .expect("set SNIFF_LIVE_DOSSIER_REPO to a repository path");
+    let config =
+        crate::config_loader::resolve_config(std::path::Path::new(&repo)).expect("resolve config");
+    let paths = crate::walker::walk(&repo, &config).expect("walk files");
+    let context_paths = crate::walker::walk_evidence(&repo, &config).expect("walk context files");
+    let mut files = Vec::new();
+    for path in paths {
+        if let Ok(record) = crate::parser::parse_file_checked(&path) {
+            files.push(record);
+        }
+    }
+    let mut context_files = files.clone();
+    let seen = files
+        .iter()
+        .map(|f| f.file_path.to_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    for path in context_paths {
+        if !seen.contains(&path.to_lowercase())
+            && let Ok(record) = crate::parser::parse_file_checked(&path)
+        {
+            context_files.push(record);
+        }
+    }
+    let mut graph = SymbolGraph::new(&repo);
+    for file in &context_files {
+        if let Ok(symbols) = crate::parser::parse_file_symbols_checked(&file.file_path) {
+            graph.add_file(symbols);
+        }
+    }
+    graph.resolve_all();
+    let snapshot = context_files.clone();
+    crate::callgraph::build_references_with_context(&mut context_files, &snapshot, &graph);
+    let started = std::time::Instant::now();
+    let index = super::super::build_dossier_repository_index(&graph, &context_files);
+    let elapsed_ms = started.elapsed().as_millis();
+
+    let mut scattered_fields = std::collections::BTreeSet::new();
+    let mut flag_soup_rows = Vec::new();
+    let mut scattered_rows = Vec::new();
+    for ((path, name, line), items) in &index.state_machines_by_method {
+        for item in items {
+            match item {
+                super::super::state_machines::StateMachineFinding::ScatteredStateField {
+                    field_name,
+                    ..
+                } => {
+                    if scattered_fields.insert(field_name.clone()) {
+                        scattered_rows.push(format!("{path}:{line} `{name}` => {}", item.render()));
+                    }
+                }
+                super::super::state_machines::StateMachineFinding::BooleanFlagSoup { .. } => {
+                    flag_soup_rows.push(format!("{path}:{line} `{name}` => {}", item.render()));
+                }
+            }
+        }
+    }
+    scattered_rows.sort();
+    flag_soup_rows.sort();
+
+    let mut summary_rows = index
+        .callee_summaries_by_method
+        .iter()
+        .map(|((path, name, line), items)| {
+            let preview = items
+                .iter()
+                .take(2)
+                .map(|e| format!("{} [{}]", e.callee_label, e.summary))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            format!("{path}:{line} `{name}` => {preview}")
+        })
+        .collect::<Vec<_>>();
+    summary_rows.sort();
+
+    eprintln!(
+        "STATE MACHINES & SUMMARIES AUDIT: repo={repo} files={} scattered_fields={} flag_soup_methods={} callers_with_callee_summaries={} elapsed_ms={elapsed_ms}",
+        files.len(),
+        scattered_fields.len(),
+        flag_soup_rows.len(),
+        summary_rows.len()
+    );
+    eprintln!("--- SCATTERED STATE FIELDS (unique fields) ---");
+    for row in &scattered_rows {
+        eprintln!("  {row}");
+    }
+    eprintln!("--- BOOLEAN FLAG SOUP (first 15) ---");
+    for row in flag_soup_rows.iter().take(15) {
+        eprintln!("  {row}");
+    }
+    eprintln!("--- INTERPROCEDURAL CALLEE SUMMARIES (first 15) ---");
+    for row in summary_rows.iter().take(15) {
+        eprintln!("  {row}");
+    }
+}
