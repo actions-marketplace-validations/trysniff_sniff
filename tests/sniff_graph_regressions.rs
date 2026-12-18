@@ -379,9 +379,13 @@ fn real_sniff_graph_preserves_rust_call_identity_and_test_evidence() {
     );
     assert_eq!(
         line_index.references.len(),
-        4,
+        5,
         "LineIndex::new calls through nested `use super::*` imports must resolve exactly"
     );
     assert!(has_caller(line_index, "src/parser_impl_file_methods.rs"));
     assert!(has_caller(line_index, "src/parser_impl_file_symbols.rs"));
+    assert!(has_caller(
+        line_index,
+        "src/parser_impl_python_review_methods.rs"
+    ));
 }

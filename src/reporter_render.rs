@@ -16,6 +16,12 @@ pub fn render_report(
         write_markdown_report(run_report, out_path, &cost_str)?;
     }
 
-    print_summary(&run_report.stats, &run_report.llm_verdicts, &cost_str, out);
+    print_summary(
+        &run_report.stats,
+        &run_report.llm_verdicts,
+        &run_report.slop_cases,
+        &cost_str,
+        out,
+    );
     Ok(())
 }

@@ -43,6 +43,12 @@ struct RepositoryProofResult {
     differential_validated: bool,
 }
 
+#[derive(Debug)]
+enum RepositoryProofError {
+    Disproved(String),
+    Unverified(String),
+}
+
 type ProofExecutor = dyn Fn(&Path, &[String]) -> Result<sandbox::SandboxOutput, String>;
 
 /// Execute the explicitly configured repository test command against the
@@ -62,7 +68,7 @@ pub(crate) fn validate_repository_tests(
             .differential_command
             .is_some_and(|command| command.is_empty())
     {
-        return mark_unresolved(
+        return mark_unverified(
             cases,
             "repository proof was requested with an empty command",
         );
@@ -102,7 +108,10 @@ pub(crate) fn validate_repository_tests(
                     }
                     output
                 }
-                Err(reason) => unresolved_case(case, reason),
+                Err(RepositoryProofError::Unverified(reason)) => {
+                    advisory_unverified_case(case, reason)
+                }
+                Err(RepositoryProofError::Disproved(reason)) => disproved_case(case, reason),
             }
         })
         .collect()
@@ -114,7 +123,7 @@ fn run_case_tests(
     repository_root: &Path,
     test_command: Option<&[String]>,
     differential_command: Option<&[String]>,
-) -> Result<RepositoryProofResult, String> {
+) -> Result<RepositoryProofResult, RepositoryProofError> {
     run_case_tests_with_executor(
         case,
         files,
@@ -132,67 +141,76 @@ fn run_case_tests_with_executor(
     test_command: Option<&[String]>,
     differential_command: Option<&[String]>,
     execute: &ProofExecutor,
-) -> Result<RepositoryProofResult, String> {
+) -> Result<RepositoryProofResult, RepositoryProofError> {
     if test_command.is_none() && differential_command.is_none() {
         return Ok(RepositoryProofResult {
             tests_validated: false,
             differential_validated: false,
         });
     }
-    let original_root = create_snapshot(files, repository_root, "original")?;
-    let candidate_root = create_snapshot(files, repository_root, "candidate")?;
+    let original_root = create_snapshot(files, repository_root, "original")
+        .map_err(RepositoryProofError::Unverified)?;
+    let candidate_root = create_snapshot(files, repository_root, "candidate")
+        .map_err(RepositoryProofError::Unverified)?;
     let result = (|| {
         apply_edits_to_snapshot(
             &candidate_root,
             files,
             repository_root,
             &case.counterfactual_edits,
-        )?;
+        )
+        .map_err(RepositoryProofError::Unverified)?;
         let tests_validated = if let Some(test_command) = test_command {
-            let original = execute(&original_root, test_command)?;
+            let original =
+                execute(&original_root, test_command).map_err(RepositoryProofError::Unverified)?;
             if original.status_code != Some(0) {
-                return Err(format!(
+                return Err(RepositoryProofError::Unverified(format!(
                     "baseline repository test command did not pass (status {:?})",
                     original.status_code
-                ));
+                )));
             }
-            let candidate = execute(&candidate_root, test_command)?;
+            let candidate =
+                execute(&candidate_root, test_command).map_err(RepositoryProofError::Unverified)?;
             if candidate.status_code != Some(0) {
-                return Err(format!(
+                return Err(RepositoryProofError::Disproved(format!(
                     "counterfactual repository test command did not pass (status {:?})",
                     candidate.status_code
-                ));
+                )));
             }
             true
         } else {
             false
         };
         let differential_validated = if let Some(differential_command) = differential_command {
-            let original = execute(&original_root, differential_command)?;
+            let original = execute(&original_root, differential_command)
+                .map_err(RepositoryProofError::Unverified)?;
             if original.status_code != Some(0) {
-                return Err(format!(
+                return Err(RepositoryProofError::Unverified(format!(
                     "baseline differential command did not pass (status {:?})",
                     original.status_code
-                ));
+                )));
             }
-            let candidate = execute(&candidate_root, differential_command)?;
+            let candidate = execute(&candidate_root, differential_command)
+                .map_err(RepositoryProofError::Unverified)?;
             if candidate.status_code != Some(0) {
-                return Err(format!(
+                return Err(RepositoryProofError::Disproved(format!(
                     "counterfactual differential command did not pass (status {:?})",
                     candidate.status_code
-                ));
+                )));
             }
             if original != candidate {
-                return Err(
+                return Err(RepositoryProofError::Disproved(
                     "differential command produced different status or bounded output".to_string(),
-                );
+                ));
             }
             true
         } else {
             false
         };
         if !tests_validated && !differential_validated {
-            return Err("repository proof produced no validated execution result".to_string());
+            return Err(RepositoryProofError::Unverified(
+                "repository proof produced no validated execution result".to_string(),
+            ));
         }
         Ok(RepositoryProofResult {
             tests_validated,
@@ -204,16 +222,25 @@ fn run_case_tests_with_executor(
     match (result, original_cleanup, candidate_cleanup) {
         (Ok(proof), Ok(()), Ok(())) => Ok(proof),
         (Err(error), Ok(()), Ok(())) => Err(error),
-        (Ok(_proof), original, candidate) => Err(format!(
+        (Ok(_proof), original, candidate) => Err(RepositoryProofError::Unverified(format!(
             "repository proof cleanup failed (original: {:?}, candidate: {:?})",
             original.err(),
             candidate.err()
-        )),
-        (Err(error), original, candidate) => Err(format!(
-            "{error}; repository proof cleanup failed (original: {:?}, candidate: {:?})",
-            original.err(),
-            candidate.err()
-        )),
+        ))),
+        (Err(RepositoryProofError::Disproved(error)), original, candidate) => {
+            Err(RepositoryProofError::Disproved(format!(
+                "{error}; repository proof cleanup failed (original: {:?}, candidate: {:?})",
+                original.err(),
+                candidate.err()
+            )))
+        }
+        (Err(RepositoryProofError::Unverified(error)), original, candidate) => {
+            Err(RepositoryProofError::Unverified(format!(
+                "{error}; repository proof cleanup failed (original: {:?}, candidate: {:?})",
+                original.err(),
+                candidate.err()
+            )))
+        }
     }
 }
 
@@ -453,22 +480,48 @@ fn unique_temp_root(label: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-fn unresolved_case(case: &SlopCase, reason: String) -> SlopCase {
+fn advisory_unverified_case(case: &SlopCase, reason: String) -> SlopCase {
     let mut output = case.clone();
-    output.tier = FindingTier::Unresolved;
-    output.pattern = crate::product_contract::SlopPattern::None;
+    output.proof_level = ProofLevel::P0SourceReasoning;
     output.counterfactual_edits.clear();
     output.unresolved_assumptions.push(reason);
     output
         .provenance
-        .push("counterfactual:tests_unresolved".to_string());
+        .push("counterfactual:advisory".to_string());
+    output
+        .provenance
+        .push("counterfactual:tests_unverified".to_string());
     output
 }
 
-fn mark_unresolved(cases: &[SlopCase], reason: &str) -> Vec<SlopCase> {
+fn disproved_case(case: &SlopCase, reason: String) -> SlopCase {
+    let mut output = case.clone();
+    output.tier = FindingTier::Unresolved;
+    output.pattern = crate::product_contract::SlopPattern::None;
+    output.proof_level = ProofLevel::P0SourceReasoning;
+    output.counterfactual_edits.clear();
+    output.unresolved_assumptions.push(format!(
+        "counterfactual edit was disproved by repository checks: {reason}"
+    ));
+    output
+        .provenance
+        .push("counterfactual:disproved".to_string());
+    output
+        .provenance
+        .push("counterfactual:tests_disproved".to_string());
+    output
+}
+
+fn mark_unverified(cases: &[SlopCase], reason: &str) -> Vec<SlopCase> {
     cases
         .iter()
-        .map(|case| unresolved_case(case, reason.to_string()))
+        .map(|case| {
+            if case.tier == FindingTier::Unresolved {
+                case.clone()
+            } else {
+                advisory_unverified_case(case, reason.to_string())
+            }
+        })
         .collect()
 }
 
@@ -664,11 +717,12 @@ mod tests {
                 }
             },
         );
-        assert!(
-            result
-                .expect_err("changed differential output must fail closed")
-                .contains("different status or bounded output")
-        );
+        match result.expect_err("changed differential output must disprove the edit") {
+            super::RepositoryProofError::Disproved(msg) => {
+                assert!(msg.contains("different status or bounded output"));
+            }
+            other => panic!("expected Disproved, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -691,12 +745,83 @@ mod tests {
                     process_limit_exceeded: false,
                 })
             });
-        assert!(
-            result
-                .expect_err("matching failed probes must not earn P4")
-                .contains("baseline differential command did not pass")
-        );
+        match result.expect_err("matching failed probes must remain unverified") {
+            super::RepositoryProofError::Unverified(msg) => {
+                assert!(msg.contains("baseline differential command did not pass"));
+            }
+            other => panic!("expected Unverified, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn candidate_test_failure_after_green_baseline_disproves_edit() {
+        let root = proof_root("candidate-test-fail");
+        let files = vec![file("src/demo.py", "def demo():\n    return 1\n")];
+        let command = vec!["python".to_string(), "-m".to_string(), "pytest".to_string()];
+        let case = proof_case();
+        let result = run_case_tests_with_executor(
+            &case,
+            &files,
+            &root,
+            Some(&command),
+            None,
+            &|snapshot, _| {
+                if snapshot
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains("candidate"))
+                {
+                    Ok(SandboxOutput {
+                        status_code: Some(1),
+                        stdout: "1 failed\n".to_string(),
+                        stderr: String::new(),
+                        stdout_sha256: "0".repeat(64),
+                        stderr_sha256: "0".repeat(64),
+                        timed_out: false,
+                        memory_limit_exceeded: false,
+                        process_limit_exceeded: false,
+                    })
+                } else {
+                    Ok(output("1 passed\n"))
+                }
+            },
+        );
+        match result.expect_err("candidate test failure after green baseline must disprove") {
+            super::RepositoryProofError::Disproved(msg) => {
+                assert!(msg.contains("counterfactual repository test command did not pass"));
+                let demoted = super::disproved_case(&case, msg);
+                assert_eq!(demoted.tier, crate::types::FindingTier::Unresolved);
+                assert_eq!(demoted.pattern, SlopPattern::None);
+                assert!(demoted.counterfactual_edits.is_empty());
+                assert!(
+                    demoted
+                        .provenance
+                        .iter()
+                        .any(|p| p == "counterfactual:disproved")
+                );
+            }
+            other => panic!("expected Disproved, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unverified_repository_check_keeps_finding_as_advisory() {
+        let case = proof_case();
+        let advisory = super::advisory_unverified_case(
+            &case,
+            "baseline repository test command did not pass (status Some(1))".to_string(),
+        );
+        assert_eq!(advisory.tier, crate::types::FindingTier::Slop);
+        assert_eq!(advisory.pattern, SlopPattern::CeremonialLogic);
+        assert_eq!(advisory.proof_level, ProofLevel::P0SourceReasoning);
+        assert!(advisory.counterfactual_edits.is_empty());
+        assert!(
+            advisory
+                .provenance
+                .iter()
+                .any(|p| p == "counterfactual:advisory")
+        );
     }
 
     #[test]

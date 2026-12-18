@@ -17,7 +17,7 @@ impl GoUnitTiming {
     pub(super) fn start(self, phase: &'static str) {
         if self.enabled {
             eprintln!(
-                "sniffbench semantic go unit timing world={} kind={} unit={} phase={phase} event=start",
+                "sniff semantic go unit timing world={} kind={} unit={} phase={phase} event=start",
                 self.world, self.kind, self.unit
             );
         }
@@ -26,7 +26,7 @@ impl GoUnitTiming {
     pub(super) fn finish(self, phase: &'static str, elapsed: Duration) {
         if self.enabled {
             eprintln!(
-                "sniffbench semantic go unit timing world={} kind={} unit={} phase={phase} phase_ms={}",
+                "sniff semantic go unit timing world={} kind={} unit={} phase={phase} phase_ms={}",
                 self.world,
                 self.kind,
                 self.unit,

@@ -21,7 +21,10 @@ pub(super) struct MethodDossier {
     pub(super) project_root: Box<PathBuf>,
     pub(super) boundary_requirements: Vec<String>,
     pub(super) callees: Vec<Reference>,
+    pub(super) has_repository_external_visibility: bool,
     pub(super) repository_private_unused_candidate: bool,
+    pub(super) compiler_returned_surface: bool,
+    pub(super) compare_forwarding: bool,
     pub(super) stale_discard_signature_proof: Option<Box<StaleDiscardSignatureProof>>,
 }
 
@@ -169,7 +172,7 @@ pub(super) fn build_dossier_repository_index<'a>(
                 .rsplit(['/', '\\'])
                 .find(|part| !part.is_empty())
         })
-        .collect::<HashSet<_>>();
+        .collect::<std::collections::BTreeSet<_>>();
     let mut test_files_by_referenced_name = HashMap::<String, Vec<usize>>::new();
     for file_name in referenced_names {
         for (file_index, file) in file_records.iter().enumerate() {
@@ -192,7 +195,9 @@ pub(super) fn build_dossier_repository_index<'a>(
     let mut imports_by_name = HashMap::<String, Vec<GraphLocation>>::new();
     let mut exports_by_name = HashMap::<String, Vec<GraphLocation>>::new();
 
-    for (path, symbols) in &graph.files {
+    let mut graph_files = graph.files.iter().collect::<Vec<_>>();
+    graph_files.sort_by_key(|(left, _)| *left);
+    for (path, symbols) in graph_files {
         let lower_path = path.to_lowercase();
         for reference in &symbols.references {
             let leaf_name = reference
@@ -355,11 +360,22 @@ pub(super) fn build_method_dossier(
     build_method_dossier_with_index(file, method, &index, callees)
 }
 
+#[cfg(test)]
 pub(super) fn build_method_dossier_with_index(
     file: &FileRecord,
     method: &MethodRecord,
     index: &DossierRepositoryIndex<'_>,
     callees: Vec<Reference>,
+) -> MethodDossier {
+    build_method_dossier_with_surface(file, method, index, callees, false)
+}
+
+pub(super) fn build_method_dossier_with_surface(
+    file: &FileRecord,
+    method: &MethodRecord,
+    index: &DossierRepositoryIndex<'_>,
+    callees: Vec<Reference>,
+    compiler_returned_surface: bool,
 ) -> MethodDossier {
     let graph = index.graph;
     let symbols = graph.files.get(&file.file_path);
@@ -371,7 +387,7 @@ pub(super) fn build_method_dossier_with_index(
     let symbol_facts = symbols
         .map(|symbols| render_symbol_facts(symbols, method))
         .unwrap_or_else(|| "symbol graph: no parsed symbol record for this file".to_string());
-    let repository_facts = render_repository_facts(file, method, index);
+    let repository_facts = render_repository_facts(file, method, index, compiler_returned_surface);
     let boundary_requirements = boundary_requirements(file, method, &repository_facts);
     let context = format!(
         "Method dossier:\n\
@@ -393,7 +409,10 @@ pub(super) fn build_method_dossier_with_index(
         project_root: Box::new(PathBuf::from(&graph.project_root)),
         boundary_requirements,
         callees,
+        has_repository_external_visibility: repository_facts.has_repository_external_visibility,
         repository_private_unused_candidate: repository_facts.repository_private_unused_candidate,
+        compiler_returned_surface,
+        compare_forwarding: false,
         stale_discard_signature_proof: repository_facts.stale_discard_signature_proof,
     }
 }

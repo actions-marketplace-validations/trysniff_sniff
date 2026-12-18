@@ -32,7 +32,7 @@ pub(crate) struct GraphFacts {
     external_references: usize,
     file_roles: Vec<(String, String)>,
     file_scopes: Vec<FileScopeFact>,
-    compiler_methods: BTreeMap<String, String>,
+    pub(crate) compiler_methods: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +85,34 @@ impl GraphFacts {
     }
 }
 
-/// Run the mandatory relationship pass with one durable unit per compact
+/// Run the optional relationship pass with one durable unit per compact
 /// census chunk. Empty results are journaled too, so a resumed scan does not
 /// pay to rediscover that a chunk had no cross-method case.
+#[allow(dead_code)]
 pub(crate) async fn run_synthesis(
     records: &[MethodReviewRecord],
     graph_facts: &GraphFacts,
+    client: Arc<LLMClient>,
+    journal_path: Option<&Path>,
+    scan_id: Option<&str>,
+    budget_usd: Option<f64>,
+) -> Result<SynthesisRunResult, String> {
+    run_synthesis_with_files(
+        records,
+        graph_facts,
+        None,
+        client,
+        journal_path,
+        scan_id,
+        budget_usd,
+    )
+    .await
+}
+
+pub(crate) async fn run_synthesis_with_files(
+    records: &[MethodReviewRecord],
+    graph_facts: &GraphFacts,
+    files: Option<&[crate::types::FileRecord]>,
     client: Arc<LLMClient>,
     journal_path: Option<&Path>,
     scan_id: Option<&str>,
@@ -182,7 +204,7 @@ pub(crate) async fn run_synthesis(
         let value = value.ok_or_else(|| {
             format!("synthesis unit {unit_id} returned no validated case payload")
         })?;
-        let chunk_cases = parse_synthesis_cases(&value, &chunk)?;
+        let chunk_cases = parse_synthesis_cases_with_files(&value, &chunk, files)?;
         if let Some(store) = journal.as_mut() {
             store.record_synthesis(
                 unit_id,
@@ -1156,6 +1178,14 @@ pub fn parse_synthesis_cases(
     value: &serde_json::Value,
     records: &[MethodReviewRecord],
 ) -> Result<Vec<SlopCase>, String> {
+    parse_synthesis_cases_with_files(value, records, None)
+}
+
+pub(crate) fn parse_synthesis_cases_with_files(
+    value: &serde_json::Value,
+    records: &[MethodReviewRecord],
+    files: Option<&[crate::types::FileRecord]>,
+) -> Result<Vec<SlopCase>, String> {
     let cases = value
         .get("cases")
         .and_then(serde_json::Value::as_array)
@@ -1208,7 +1238,7 @@ pub fn parse_synthesis_cases(
             }
         }
 
-        let evidence = parse_evidence(object, index, &by_unit)?;
+        let evidence = parse_evidence(object, index, &by_unit, files)?;
         let case_id = format!(
             "synthesis:{}:{}",
             pattern.as_str(),
@@ -1301,6 +1331,7 @@ fn parse_evidence(
     object: &serde_json::Map<String, serde_json::Value>,
     index: usize,
     by_unit: &HashMap<&str, &MethodReviewRecord>,
+    files: Option<&[crate::types::FileRecord]>,
 ) -> Result<Vec<CaseEvidence>, String> {
     let Some(entries) = object.get("evidence").and_then(serde_json::Value::as_array) else {
         return Err(format!("synthesis case {index} is missing evidence array"));
@@ -1308,6 +1339,12 @@ fn parse_evidence(
     if entries.is_empty() {
         return Err(format!("synthesis case {index} has no exact evidence"));
     }
+    let files_by_path = files.map(|records| {
+        records
+            .iter()
+            .map(|file| (file.file_path.as_str(), file))
+            .collect::<HashMap<_, _>>()
+    });
     entries
         .iter()
         .enumerate()
@@ -1330,12 +1367,26 @@ fn parse_evidence(
                 .ok_or_else(|| format!("synthesis case {index} evidence has invalid end_line"))?
                 as usize;
             let quote = required_string(entry, "quote", index)?;
-            let exact = record.evidence.iter().any(|source_evidence| {
+            let exact_in_record = record.evidence.iter().any(|source_evidence| {
                 source_evidence.start_line == start_line
                     && source_evidence.end_line == end_line
                     && source_evidence.quote == quote
             });
-            if !exact {
+            let exact_in_source = !exact_in_record
+                && files_by_path
+                    .as_ref()
+                    .and_then(|map| map.get(record.file_path.as_str()))
+                    .is_some_and(|file| {
+                        source_span_contains_quote(
+                            &file.source,
+                            record.start_line,
+                            record.end_line,
+                            start_line,
+                            end_line,
+                            &quote,
+                        )
+                    });
+            if !exact_in_record && !exact_in_source {
                 return Err(format!(
                     "synthesis case {index} evidence is not present in method record {unit_id}"
                 ));
@@ -1350,6 +1401,29 @@ fn parse_evidence(
             })
         })
         .collect()
+}
+
+fn source_span_contains_quote(
+    source: &str,
+    method_start: usize,
+    method_end: usize,
+    start_line: usize,
+    end_line: usize,
+    quote: &str,
+) -> bool {
+    if start_line == 0
+        || end_line < start_line
+        || start_line < method_start
+        || end_line > method_end
+    {
+        return false;
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    if end_line > lines.len() {
+        return false;
+    }
+    let span = lines[start_line - 1..end_line].join("\n");
+    span.contains(quote.trim())
 }
 
 #[cfg(test)]
@@ -1895,6 +1969,37 @@ mod tests {
         assert_eq!(result.cases.len(), 1);
         assert_eq!(result.cases[0].case_id, "unit-1");
         assert!(result.input_tokens > 0 || result.output_tokens > 0);
+    }
+
+    #[test]
+    fn graph_facts_reindexes_method_context_key_compiler_facts_by_unit_id() {
+        let sha_unit_id = "a".repeat(64);
+        let rec = record(&sha_unit_id, "first", "return value");
+        let mut compiler_methods = crate::semantic_method_join::CompilerMethodContexts::new();
+        compiler_methods.insert(
+            crate::semantic_method_join::method_context_key(
+                &rec.file_path,
+                &rec.method_name,
+                rec.start_line,
+            ),
+            "compiler symbol: resolved demo.first".to_string(),
+        );
+        let graph = crate::symbol_graph::SymbolGraph::new(".");
+
+        let facts = super::build_graph_facts_with_compiler(
+            std::slice::from_ref(&rec),
+            &graph,
+            &compiler_methods,
+            &[],
+        );
+
+        assert_eq!(
+            facts.compiler_methods.get(&sha_unit_id).map(String::as_str),
+            Some("compiler symbol: resolved demo.first")
+        );
+        let prompt = super::render_synthesis_prompt_with_graph(std::slice::from_ref(&rec), &facts);
+        assert!(prompt.contains("compiler symbol: resolved demo.first"));
+        assert!(!prompt.contains("missing compiler context"));
     }
 }
 

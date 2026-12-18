@@ -93,7 +93,11 @@ fn build_graph_facts_inner(
     let mut facts = GraphFacts {
         file_roles,
         file_scopes,
-        compiler_methods: compiler_methods.cloned().unwrap_or_default(),
+        compiler_methods: compiler_methods
+            .map(|contexts| {
+                crate::semantic_method_join::compiler_contexts_by_unit_id(records, contexts)
+            })
+            .unwrap_or_default(),
         ..GraphFacts::default()
     };
     for (file_path, symbols) in &graph.files {

@@ -165,7 +165,8 @@ impl SemanticIndexerRecoveryGuard {
     }
 }
 
-pub(crate) fn recover_interrupted_semantic_indexing(root: &Path) -> Result<bool, String> {
+#[cfg(test)]
+fn recover_interrupted_semantic_indexing(root: &Path) -> Result<bool, String> {
     let root = fs::canonicalize(root)
         .map_err(|error| format!("failed to resolve semantic recovery root: {error}"))?;
     let marker_path = root.join(MARKER);

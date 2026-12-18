@@ -20,6 +20,10 @@ AI-authorship detector, security scanner, bug finder, linter, generic
 maintainability score, architecture-opinion engine, IDE, automatic refactoring
 tool, or PR reviewer.
 
+Active development and validation focus on Python and TypeScript/JavaScript.
+Existing Rust, Go, and Kotlin support is retained, but those analyzer paths
+are frozen and are not part of that validation scope.
+
 > [!WARNING]
 > **A normal Sniff scan sends source code to the LLM endpoint you configure.**
 > Check that provider's retention, training, region, and privacy policy before
@@ -46,7 +50,7 @@ After installation, this setup takes about a minute:
 # In the repository you want to inspect, create .env with the three values below.
 SNIFF_API_KEY=your-deepseek-key
 SNIFF_ENDPOINT=https://api.deepseek.com
-SNIFF_MODEL=deepseek-v4-flash
+SNIFF_MODEL=deepseek-flash
 
 # Validate configuration and source discovery without contacting the model.
 sniff doctor
@@ -60,31 +64,16 @@ sniff status
 # Start the exhaustive review. Expensive scans ask for confirmation first.
 sniff
 
+# Review only files changed relative to a git ref (or specific paths) while keeping full-repository indexing.
+sniff --diff main
+sniff --only src/api.ts --only src/core
+
 # Continue an interrupted scan without repeating completed reviews.
 sniff resume
 
 # Optionally pause after about $0.50 of cumulative estimated scan spend.
 sniff --budget-usd 0.50
 
-# Rank and audit a precommitted blind OSS selection before labels or Sniff runs.
-sniff benchmark prepare-selection selection-policy.json projects.csv selection-review.json
-sniff benchmark audit-selection selection-policy.json projects.csv \
-  selection-review.json selection-audit.json
-sniff benchmark seal-sources selection-audit.json projects.csv \
-  checkouts blind-source-seal.json
-sniff benchmark prepare-labels blind-source-seal.json reviewer-a.json
-sniff benchmark prepare-labels blind-source-seal.json reviewer-b.json
-sniff benchmark audit-labels blind-source-seal.json label-audit.json \
-  --review reviewer-a.json --review reviewer-b.json
-sniff benchmark prepare-resolution blind-source-seal.json label-audit.json resolution.json
-sniff benchmark resolve-labels blind-source-seal.json label-audit.json \
-  resolution.json blind-cases.json
-sniff benchmark validate-intentional-protocol non-blind-policy.json \
-  history-population.json blind-source-seal.json boundary-protocol.json
-sniff benchmark freeze draft.json corpus.json
-sniff benchmark prepare-run corpus.json review.json --artifact .sniff/runs/RUN.json
-sniff benchmark import-run corpus.json review.json run.json
-sniff benchmark evaluate corpus.json submission.json
 ```
 
 Sniff writes `sniff-report.md` at the scanned repository root. A successful run
@@ -96,9 +85,7 @@ versioned, hash-bound machine record under `.sniff/runs/`. It contains the
 hashed scanned-source inventory, complete method ledger, final cases, semantic
 coverage, provider/model contract, token usage, and the pricing snapshots used
 for the displayed estimate. The directory is ignored by Git and is intended
-for offline audit and later SniffBench import. Its `estimated_cost_usd` is not
-an invoice: release benchmarking still requires separately verified actual
-cost.
+for offline audit. Its `estimated_cost_usd` is not an invoice.
 
 Each completed method is appended to a durable journal. `sniff status [PATH]`
 reads that journal without loading provider configuration or scanning source
@@ -117,122 +104,30 @@ above the limit, and configured token rates may differ from the provider's
 invoice, so this is a resumable admission control rather than an exact billing
 cap.
 
-## SniffBench Evaluation
-
-The blind OSS workflow operates entirely offline after its sampling-frame file
-has been obtained. `prepare-selection POLICY FRAME OUTPUT` verifies the exact
-frame SHA-256, deterministically hash-ranks its repositories from a precommitted
-seed, and emits the complete ranked assessment prefix without consulting labels
-or Sniff output. Complete every candidate with a quota language, method census,
-typed repository facts, exactly one canonical fact payload, at least one retained
-raw-source payload, and either a selected
-immutable revision or a typed exclusion. `audit-selection POLICY FRAME WORKSHEET
-OUTPUT` rejects skipped/reordered candidates, contradictory evidence, premature
-quota claims, and incomplete quotas, then writes an immutable selection audit.
-Each selected repository fills the quota for its dominant eligible-method
-language; equal method counts use lexicographic language order as the fixed
-tie-break, and source sealing rederives that assignment from committed source.
-The audit commitment proves exactly what was assessed and preserves the raw
-payloads for independent review; it does not make an unverifiable external
-claim true. Selected repository identity, revision, license path, method count,
-quota language, and declared context are independently rederived from the local
-checkouts during source sealing. External exclusion facts such as inaccessible,
-archived, or fork status remain reviewable attestations unless their retained
-source payload can be independently reproduced.
-
-`sniff benchmark seal-sources AUDIT FRAME CHECKOUT_ROOT OUTPUT` revalidates the
-audit against the exact frame and requires each selected GitHub repository at
-`CHECKOUT_ROOT/OWNER/REPOSITORY`. Checkouts must be clean, non-sparse Git roots at
-their audited complete commit IDs. The command copies Sniff-supported production
-sources, tests, common package/build/API contracts, explicitly declared context,
-and license evidence into a create-new bundle. It embeds the exact selection
-audit and frame, reproduces every audited method count and quota language, and
-stores no operator filesystem paths. Only production methods enter the eligible
-census; context remains separately hash-bound for human review. Commit or attest
-this label-free source seal before creating labels or running Sniff. The later
-corpus must hash-bind it and assign every sealed blind method to exactly one
-adjudicated case.
-
-`sniff benchmark prepare-labels SEAL OUTPUT` creates a source-only worksheet for
-one independent reviewer. It contains every sealed method and exact source, but
-no Sniff output or prefilled label, plus the sealed repository source, tests, and
-declared contract context needed to inspect callers and intent. Reviewers must
-attest that they inspected the repository context. Complete separate worksheets
-without sharing answers. `sniff benchmark audit-labels SEAL OUTPUT --review A --review B`
-requires at least two distinct experienced reviewers, verifies the complete
-method census and immutable source facts, rejects unblinded or incomplete
-worksheets, and preserves every tier, mechanism, or related-method disagreement
-as an explicit dispute. Reviewers must explicitly classify Clean intentional
-boundaries; Sniff never infers that benchmark label from paths or names. Both
-commands are offline.
-
-`sniff benchmark prepare-resolution SEAL AUDIT OUTPUT` creates a human-resolution
-draft. Undisputed tiers, mechanisms, and cross-method components are immutable
-and prefilled; disputed labels remain blank. Complete resolver identity, every
-dispute rationale, and hash-bound after/proof artifacts for findings.
-`sniff benchmark resolve-labels SEAL AUDIT RESOLUTION OUTPUT` requires a distinct
-resolver for disputes, refuses omitted or multiply assigned methods, verifies
-after artifacts relative to the resolution manifest, and emits a committed
-corpus-ready blind-case bundle. It never generates a label or counterfactual
-itself. Both commands are offline.
-
-`sniff benchmark freeze DRAFT OUTPUT` verifies every declared local source
-snapshot, computes separate SHA-256 commitments for analyzed sources and hidden
-labels, verifies the referenced source seal and exhaustive blind-method
-coverage, verifies that every BlindOss label exactly matches the committed
-independent-resolution bundle, verifies the separately precommitted non-blind
-real-evidence seal, and creates a new immutable SniffBench v8 corpus manifest without
-overwriting files.
-
-`sniff benchmark evaluate CORPUS SUBMISSION` evaluates that corpus and
-three or more complete runs. The corpus binds labels and local before/after
-source snapshots by SHA-256. The submission binds provider/model identity,
-actual usage and cost, proof levels, exact evidence, blind reviewer outcomes,
-and complete competitor ledgers to that corpus. Missing or invented coverage,
-tampered snapshots or labels, invalid evidence, unstable verdicts, duplicate
-findings, weak real-world or blind-OSS metrics, and incomplete baseline results
-fail closed. Synthetic fixtures remain development signals and cannot carry the
-release gate. The command is fully offline: it never loads provider
-configuration or sends source code to an API.
-
-`sniff benchmark prepare-run` verifies one immutable completed-run artifact per
-frozen repository revision. Completed artifacts must be inside the benchmark
-bundle; the generated worksheet stores only portable relative paths. It exposes
-opaque case IDs, source snapshots, and Sniff's committed outcomes, never frozen
-labels or label-side case IDs.
-
-After an experienced independent reviewer records finding matches,
-dispositions, measured review time, identity, affiliation, and a label-blindness
-attestation, `sniff benchmark import-run` re-derives every protected field and
-emits one verified `BenchmarkRun`. The worksheet must also identify actual
-provider cost and wall-clock time. Cost evidence is a hash-verified JSON receipt
-inside the benchmark bundle; the receipt binds provider, model, USD amount,
-provenance, and the hash of the underlying invoice or usage export. Neither
-command contacts a provider, and neither accepts estimated cost as actual
-spend.
-
 ## What A Finding Looks Like
 
-This finding came from a completed scan, not a hand-written demo:
+This example follows Sniff's Markdown report structure, grounded in a real Bumpkin finding:
 
-```text
-[Slop][ai] duplicated decision paths
+```markdown
+### `src/bumpkin/analysis/finding_python_parameter_compat.py` :: `is_breaking_optional_transition`
 
-The condition appears to distinguish an optional-to-required transition, but
-both paths return True. The branch communicates a distinction that does not
-exist and makes the method harder to trust.
-
-Exact evidence:
+- **Verdict:** `Slop`
+- **Pattern:** `duplicated_semantics`
+- **Verification:** Verified edit (`P1 compiler validated`)
+- **Proof level:** `P1 compiler validated`
+- **Lines:** `42-45`
+- **Mechanism:** The condition appears to distinguish an optional-to-required transition, but both paths return `True`.
+- **Counterfactual:** Return `True` directly.
+- **Exact evidence:**
+  - lines `42-45`:
+    ```text
     if is_optional_param(old_token) and not is_optional_param(new_token):
         return True
     return True
-
-Behavior-preserving simplification:
-    return True
+    ```
 ```
 
-The evidence is exact, the friction is named, and the proposed simplification
-does not change the callable contract, return behavior, or side effects.
+Every finding cites exact source lines, names the conceptual friction, and states a concrete simplification. Findings whose replacement passes mechanical edit validation are labeled **Verified edit**; findings whose generated patch could not be verified (for example due to a syntax or line-range issue) drop the broken patch and remain **Advisory — manual verification needed (`P0 source reasoning`)** with an explicit verification note; edits that break a public contract, fail tests on a passing baseline, or change differential output are shown once under **Rejected by Checks** and are not recommended.
 
 The preview combines output from the offline fixture smoke test with the real
 Bumpkin finding above.
@@ -287,13 +182,16 @@ availability can change, so verify the linked provider page before a large run.
 
 ### DeepSeek
 
+Checked 2026-12-15. This endpoint uses Chat Completions with thinking disabled
+by Sniff. The rates below are peak estimates; DeepSeek charges half off peak.
+
 ```dotenv
 SNIFF_API_KEY=your-deepseek-key
 SNIFF_ENDPOINT=https://api.deepseek.com
-SNIFF_MODEL=deepseek-v4-flash
-SNIFF_INPUT_COST_PER_MILLION=0.14
-SNIFF_CACHED_INPUT_COST_PER_MILLION=0.0028
-SNIFF_OUTPUT_COST_PER_MILLION=0.28
+SNIFF_MODEL=deepseek-flash
+SNIFF_INPUT_COST_PER_MILLION=0.30
+SNIFF_CACHED_INPUT_COST_PER_MILLION=0.006
+SNIFF_OUTPUT_COST_PER_MILLION=1.20
 ```
 
 [DeepSeek models and current pricing](https://api-docs.deepseek.com/quick_start/pricing/)
@@ -361,9 +259,13 @@ The command labels that request as paid before sending it.
 
 ```console
 sniff [PATH]
+sniff --diff <REV> [PATH]
+sniff --only <PATH> [PATH]
 sniff --skip-dotenv [PATH]
 sniff --yes [PATH]
 ```
+
+`--diff <REV>` and repeatable `--only <PATH>` scope the LLM review (and `sniff --estimate`) to changed or selected files while still running full-repository compiler indexing so callers, exports, and returned callable surfaces remain accurate. Scoped runs use an isolated journal file so they do not overwrite a full-repository `.sniff-journal.jsonl`.
 
 ### Optional behavioral proof
 
@@ -378,11 +280,13 @@ test_command = ["python", "-m", "pytest", "tests"]
 differential_command = ["python", "scripts", "behavior_probe.py"]
 ```
 
-The original and edited snapshots run through an isolated worker. Missing
-commands, failing baselines, output differences, or unavailable platform
-isolation remain unresolved; Sniff never falls back to executing repository
-code on the host. Windows requires a hardened runner configured through
-`SNIFF_SANDBOX_RUNNER`.
+The original and edited snapshots run through an isolated worker. On Windows,
+Sniff isolates pinned indexers and proof commands natively using AppContainer
+and Job Objects (with `SNIFF_SANDBOX_RUNNER` available as an optional custom
+runner override). Missing commands, failing baselines, output differences, or
+unavailable platform isolation downgrade the finding's proof status to
+**Advisory — manual verification needed** rather than executing repository code
+unsandboxed on the host.
 
 Every eligible method is reviewed. Supported source languages are Rust, Python,
 JavaScript, TypeScript, Go, and Kotlin/JVM. Android/KMP Gradle projects are
@@ -393,8 +297,13 @@ Normal JavaScript/TypeScript scans discover compiler worlds from conventional
 `tsconfig`/`jsconfig` roots and follow compiler project references. Loose sources
 use explicitly identified compiler-inferred contexts. This does not prove every
 custom build-manifest configuration; the context records its discovery scope.
-Invalid discovery fails the scan instead of using unqualified indexing. After a
-pinned provider contract changes, refresh it with
+Invalid discovery fails the scan instead of using unqualified indexing.
+After a normal JavaScript/TypeScript census, indexing binds the prepared Node image and
+pinned provider installation to that census. Source or execution-input changes
+reject indexing or checkpoint reuse; input probes do not stage files in the
+source repository. Older census plans missing these commitments must be
+rediscovered. This binds the Node executable, not its full native-library closure.
+After a pinned provider contract changes, refresh it with
 `sniff indexers install ./your-repo --force --yes`; old installations are not
 silently upgraded or reused.
 
@@ -410,11 +319,14 @@ Tune these with `SNIFF_LLM_MAX_ATTEMPTS`, `SNIFF_LLM_RETRY_BUDGET_SECS`, and
 
 ## Reliability Contract
 
-Static analysis supplies repository evidence and graph context. The LLM reviews
-every eligible method and returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
-A reported finding must include exact source evidence, a recognized slop-shaped
-reason, contract impact, dependency proof, and a behavior-preserving
-simplification.
+Static analysis and pinned compiler indexers supply repository evidence and
+graph context. Each eligible method goes through a balanced primary review pass,
+with a focused verification pass run on flagged candidates (clean methods finish
+in one pass). Cross-method synthesis is opt-in via `SNIFF_ENABLE_SYNTHESIS=1`.
+Each method returns `Slop`, `Kinda Slop`, `Clean`, or `Unresolved`.
+A reported finding includes exact source evidence, a recognized slop pattern,
+and a concrete behavior-preserving simplification, along with an explicit
+verification status (`Verified edit` or `Advisory — manual verification needed`).
 
 Parsing, configuration, transport, response validation, incomplete coverage,
 and report-writing failures are fatal. Sniff never emits a partial report as a
@@ -423,9 +335,8 @@ for safe resume; changed source, semantic context, or review contracts invalidat
 stale entries.
 
 A completed machine record is emitted only after exhaustive method and compiler
-coverage and all required synthesis, adjudication, and proof units finish. Cache
-reuse is recorded explicitly; reused scans are not independent SniffBench
-repeatability trials.
+coverage and all enabled synthesis, adjudication, and proof units finish. Cache
+reuse is recorded explicitly.
 
 Per-file semantic artifacts are cached separately under the operating system's
 user cache directory and reused only when their source hash, language, cache

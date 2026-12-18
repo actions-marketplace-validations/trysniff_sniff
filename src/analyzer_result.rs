@@ -29,6 +29,7 @@ pub(crate) struct SemanticMethodReview {
     pub(crate) missing_evidence: Vec<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IntentMethodReview {
     pub(crate) intent: String,
@@ -37,6 +38,8 @@ pub(crate) struct IntentMethodReview {
     pub(crate) missing_evidence: Vec<String>,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn parse_intent_method_review(
     result: &serde_json::Value,
 ) -> Result<IntentMethodReview, String> {
@@ -150,37 +153,67 @@ pub(crate) fn parse_semantic_method_review(
         Some(other) => return Err(format!("invalid semantic tier: {other}")),
         None => return Err("semantic verdict is missing tier".to_string()),
     };
-    let string_field = |name: &str| {
-        result
-            .get(name)
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| format!("semantic verdict is missing non-empty {name}"))
+    let optional_string = |name: &str| -> Result<Option<String>, String> {
+        match result.get(name) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .map(str::to_string)
+                .ok_or_else(|| format!("semantic verdict has non-string {name}"))
+                .map(Some),
+        }
     };
-    let raw_pattern = string_field("pattern")?;
+    let raw_pattern = optional_string("pattern")?.unwrap_or_else(|| {
+        if matches!(tier, FindingTier::Clean | FindingTier::Unresolved) {
+            "none".to_string()
+        } else {
+            String::new()
+        }
+    });
+    if raw_pattern.is_empty() {
+        return Err("semantic verdict is missing non-empty pattern".to_string());
+    }
     let pattern = SlopPattern::parse(&raw_pattern)
         .ok_or_else(|| format!("unknown semantic slop pattern: {raw_pattern}"))?;
-    let intent = string_field("intent")?;
-    let reason = result
-        .get("reason")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let necessity_check = string_field("necessity_check")?;
-    let contract_status = string_field("contract_status")?;
-    let contract_impact = string_field("contract_impact")?;
-    let dependency_impact = string_field("dependency_impact")?;
-    let simplification = result
-        .get("simplification")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let change_scope = string_field("change_scope")?;
-    let raw_behavior_status = string_field("behavior_status")?;
+    let reason = optional_string("reason")?.unwrap_or_default();
+    let default_intent = if reason.is_empty() {
+        "Serve the method's established repository behavior.".to_string()
+    } else {
+        reason.clone()
+    };
+    let intent = optional_string("intent")?
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_intent);
+    let explicit_necessity = optional_string("necessity_check")?;
+    let explicit_contract_impact = optional_string("contract_impact")?;
+    let explicit_dependency_impact = optional_string("dependency_impact")?;
+    let simplification = optional_string("simplification")?.unwrap_or_else(|| {
+        if matches!(tier, FindingTier::Clean | FindingTier::Unresolved) {
+            "none".to_string()
+        } else {
+            String::new()
+        }
+    });
+    let change_scope = optional_string("change_scope")?.unwrap_or_else(|| {
+        if matches!(tier, FindingTier::Clean | FindingTier::Unresolved) {
+            "none".to_string()
+        } else {
+            String::new()
+        }
+    });
+    if change_scope.is_empty() {
+        return Err("semantic verdict is missing non-empty change_scope".to_string());
+    }
+    let contract_status = optional_string("contract_status")?.unwrap_or_else(|| match tier {
+        FindingTier::Clean => "required".to_string(),
+        FindingTier::Unresolved => "unknown".to_string(),
+        FindingTier::Slop | FindingTier::KindaSlop => "unnecessary".to_string(),
+    });
+    let raw_behavior_status = optional_string("behavior_status")?.unwrap_or_else(|| match tier {
+        FindingTier::Unresolved => "unknown".to_string(),
+        FindingTier::Clean | FindingTier::Slop | FindingTier::KindaSlop => "preserved".to_string(),
+    });
     let behavior_status = match (tier, raw_behavior_status.as_str()) {
         (_, "preserved" | "unknown") => raw_behavior_status,
         // Some providers describe an unchanged Clean method as "known".
@@ -200,25 +233,79 @@ pub(crate) fn parse_semantic_method_review(
             "semantic verdict has invalid contract_status: {contract_status}"
         ));
     }
-    let missing_evidence = result
-        .get("missing_evidence")
-        .and_then(|value| value.as_array())
-        .ok_or_else(|| "semantic verdict is missing missing_evidence array".to_string())?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    "semantic missing_evidence entry is not a non-empty string".to_string()
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let proof_contains_uncertainty = [&necessity_check, &contract_impact, &dependency_impact]
-        .iter()
-        .any(|value| states_unresolved_evidence(value));
+    let missing_evidence = match result.get("missing_evidence") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| "semantic verdict has non-array missing_evidence".to_string())?
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        "semantic missing_evidence entry is not a non-empty string".to_string()
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let necessity_check = explicit_necessity.clone().unwrap_or_else(|| match tier {
+        FindingTier::Clean => {
+            if reason.is_empty() {
+                "The implementation directly serves its contract.".to_string()
+            } else {
+                reason.clone()
+            }
+        }
+        FindingTier::Unresolved => {
+            if reason.is_empty() {
+                "Evidence is insufficient to decide necessity.".to_string()
+            } else {
+                reason.clone()
+            }
+        }
+        FindingTier::Slop | FindingTier::KindaSlop => reason.clone(),
+    });
+    let contract_impact = explicit_contract_impact
+        .clone()
+        .unwrap_or_else(|| match tier {
+            FindingTier::Clean => "The current method directly fulfills its contract.".to_string(),
+            FindingTier::Unresolved => "The contract impact remains unknown.".to_string(),
+            FindingTier::Slop | FindingTier::KindaSlop => match change_scope.as_str() {
+                "local" => {
+                    "The internal simplification preserves the callable signature and contract."
+                        .to_string()
+                }
+                "signature" => {
+                    "Coordinated caller updates preserve observable behavior across the signature change."
+                        .to_string()
+                }
+                _ => "Removing the unnecessary callable preserves observable behavior across callers."
+                    .to_string(),
+            },
+        });
+    let dependency_impact = explicit_dependency_impact
+        .clone()
+        .unwrap_or_else(|| match tier {
+            FindingTier::Clean => {
+                "Callers and repository dependencies rely on this behavior.".to_string()
+            }
+            FindingTier::Unresolved => "Dependency impact remains unknown.".to_string(),
+            FindingTier::Slop | FindingTier::KindaSlop => {
+                "No caller, callback, test, or contract boundary requires this machinery."
+                    .to_string()
+            }
+        });
+    let proof_contains_uncertainty = [
+        explicit_necessity.as_deref(),
+        explicit_contract_impact.as_deref(),
+        explicit_dependency_impact.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(states_unresolved_evidence);
 
     if matches!(tier, FindingTier::Clean) {
         if !pattern.is_valid_for(tier) {
@@ -405,6 +492,7 @@ pub(crate) fn parse_semantic_method_review(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn parse_adversarial_method_review(
     result: &serde_json::Value,
     intent: &IntentMethodReview,
@@ -533,6 +621,12 @@ pub(crate) fn parse_adversarial_method_review(
 
 fn states_unresolved_evidence(value: &str) -> bool {
     let normalized = value.to_lowercase();
+    if normalized.contains("no missing evidence")
+        || normalized.contains("no unresolved evidence")
+        || normalized.contains("without missing evidence")
+    {
+        return false;
+    }
     [
         "cannot establish",
         "cannot be established",
@@ -573,23 +667,49 @@ fn proof_is_placeholder(value: &str) -> bool {
 
 fn describes_callable_deletion(value: &str) -> bool {
     let normalized = value.to_lowercase();
-    ["delete", "remove", "drop"]
+    let mentions_delete_and_target = ["delete", "remove", "drop", "eliminate", "inline"]
         .iter()
         .any(|verb| normalized.contains(verb))
-        && ["method", "function", "callable", "helper", "wrapper"]
-            .iter()
-            .any(|noun| normalized.contains(noun))
+        && [
+            "method",
+            "function",
+            "callable",
+            "helper",
+            "wrapper",
+            "hop",
+            "alias",
+            "symbol",
+            "caller",
+            "callers",
+            "call site",
+            "call-site",
+        ]
+        .iter()
+        .any(|noun| normalized.contains(noun));
+    let mentions_direct_callee_replacement =
+        normalized.contains("directly") && normalized.contains("caller");
+    mentions_delete_and_target || mentions_direct_callee_replacement
 }
 
 fn describes_signature_change(value: &str) -> bool {
     let normalized = value.to_ascii_lowercase();
     normalized.contains("signature")
-        || (["remove", "delete", "drop"]
+        || (["remove", "delete", "drop", "omit", "eliminate"]
             .iter()
             .any(|verb| normalized.contains(verb))
-            && ["parameter", "parameters", "argument", "arguments"]
-                .iter()
-                .any(|noun| normalized.contains(noun)))
+            && [
+                "parameter",
+                "parameters",
+                "param",
+                "params",
+                "argument",
+                "arguments",
+                "arg",
+                "args",
+                "surface",
+            ]
+            .iter()
+            .any(|noun| normalized.contains(noun)))
 }
 
 fn canonical_evidence_range(

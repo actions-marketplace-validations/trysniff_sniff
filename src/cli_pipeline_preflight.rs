@@ -86,19 +86,17 @@ impl ScanEstimate {
             .map(|file| file.source.chars().count() * ceil_div(file.methods.len(), batch_size))
             .sum::<usize>();
         let review_chars = repeated_file_chars.saturating_add(method_chars);
-        let input_chars_low = review_chars
-            .saturating_mul(2)
-            .saturating_add(methods.saturating_mul(1_800));
+        let input_chars_low = review_chars.saturating_add(methods.saturating_mul(1_200));
         let input_chars_high = review_chars
-            .saturating_mul(3)
+            .saturating_mul(2)
             .saturating_add(source_chars)
-            .saturating_add(methods.saturating_mul(6_000));
+            .saturating_add(methods.saturating_mul(3_500));
         let input_tokens_low = ceil_div(input_chars_low, CHARS_PER_TOKEN);
         let input_tokens_high = ceil_div(input_chars_high, CHARS_PER_TOKEN);
         let output_tokens_low = methods.saturating_mul(LOWER_OUTPUT_TOKENS_PER_METHOD);
         let output_tokens_high = methods.saturating_mul(UPPER_OUTPUT_TOKENS_PER_METHOD);
-        let requests_low = batches.saturating_mul(2);
-        let requests_high = batches.saturating_mul(3);
+        let requests_low = batches;
+        let requests_high = batches.saturating_mul(2);
         let runtime_seconds_low =
             ceil_div(requests_low, concurrency).saturating_mul(LOWER_SECONDS_PER_REQUEST);
         let runtime_seconds_high =
@@ -202,15 +200,26 @@ fn load_scan_inputs(
     Ok((config, target))
 }
 
-pub async fn estimate(path: &str, skip_dotenv: bool) -> Result<i32, Box<dyn std::error::Error>> {
-    let (config, _) = load_scan_inputs(path, skip_dotenv)?;
-    let files = io::scan_files(path, &config)
+pub async fn estimate(
+    path: &str,
+    skip_dotenv: bool,
+    scope: &run::ReviewScope,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    let (config, target) = load_scan_inputs(path, skip_dotenv)?;
+    let all_files = io::scan_files(path, &config)
         .await
         .map_err(|err| IoError::other(format!("file scan failed: {err}")))?;
-    if files.is_empty() {
+    if all_files.is_empty() {
         return Err(
             IoError::new(ErrorKind::InvalidInput, "No supported source files found.").into(),
         );
+    }
+    let repository_root = io::repository_root_for_target(&target);
+    let files = run::filter_files_for_scope(&repository_root, &all_files, scope)
+        .map_err(|err| IoError::new(ErrorKind::InvalidInput, err))?;
+    if scope.is_scoped() && files.is_empty() {
+        println!("No supported files matched the requested --diff / --only scope.");
+        return Ok(0);
     }
     let estimate = ScanEstimate::from_files(&files);
     print_estimate(&estimate);

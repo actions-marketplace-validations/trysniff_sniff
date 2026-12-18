@@ -48,13 +48,20 @@ pub(crate) mod typescript_model_output;
 #[path = "semantic_indexer_typescript_model_plans.rs"]
 mod typescript_model_plans;
 
-pub(crate) use recovery::recover_interrupted_semantic_indexing;
+#[path = "semantic_indexer_typescript_proof.rs"]
+mod typescript_proof;
+pub(crate) use typescript_proof::run_standalone_typescript_proof;
+
+#[path = "semantic_indexer_typescript_inputs.rs"]
+mod typescript_inputs;
+
 use recovery::{INDEXER_CACHE_DIR, INDEXER_TEMP_DIR, SemanticIndexerRecoveryGuard};
 use typescript_runner::{
     prepare_loose_project as prepare_typescript_loose_project, run_typescript_variants,
     variant_arguments as typescript_variant_arguments,
 };
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemanticIndexerProgressRecovery {
     pub(crate) family: String,
@@ -68,6 +75,7 @@ pub(crate) struct SemanticIndexerProgressRecovery {
     pub(crate) next_durable_unit_id: Option<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn recover_semantic_indexer_progress(
     progress_root: &Path,
 ) -> Result<Vec<SemanticIndexerProgressRecovery>, String> {
@@ -78,6 +86,7 @@ pub(crate) fn recover_semantic_indexer_progress(
     Ok(recovered)
 }
 
+#[cfg(test)]
 fn recover_semantic_progress_family(
     progress_root: &Path,
     family: &str,
@@ -147,6 +156,7 @@ fn recover_semantic_progress_family(
     Ok(recovered)
 }
 
+#[cfg(test)]
 fn semantic_progress_recovery(
     family: &str,
     world: &str,
@@ -199,13 +209,6 @@ fn is_lower_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-#[cfg(test)]
-pub(crate) fn install_test_semantic_recovery_marker(root: &Path) -> Result<(), String> {
-    let guard = recovery::SemanticIndexerRecoveryGuard::begin(root)?;
-    std::mem::forget(guard);
-    Ok(())
-}
-
 #[path = "semantic_index_go_calls.rs"]
 mod go_calls;
 #[path = "semantic_indexer_go_commands.rs"]
@@ -221,24 +224,6 @@ mod go_shards;
 #[path = "semantic_indexer_gradle_preparation.rs"]
 mod gradle_preparation;
 
-pub(crate) fn stage_gradle_control_plane_for_project_model(
-    repository: &Path,
-    target: &Path,
-) -> Result<(), String> {
-    gradle_preparation::stage_control_plane(repository, target).map_err(|error| match error {
-        gradle_preparation::KotlinDependencyPreparationError::RepositoryRejected(detail)
-        | gradle_preparation::KotlinDependencyPreparationError::InfrastructureFailed(detail) => {
-            detail
-        }
-    })
-}
-
-pub(crate) fn promote_gradle_cache_for_project_model(
-    source: &Path,
-    destination: &Path,
-) -> Result<String, String> {
-    gradle_preparation::transfer_cache(source, destination)
-}
 use go_project::require_go_project_root;
 #[cfg(windows)]
 #[path = "semantic_indexer_gradle_windows.rs"]
@@ -388,6 +373,7 @@ pub(crate) async fn run_required_indexers_exhaustive_typed_scoped(
     .and_then(into_unqualified_batch_outcome)
 }
 
+#[cfg(test)]
 pub(crate) async fn run_required_indexers_exhaustive_typed_scoped_with_variants(
     repository_root: &Path,
     files: &[FileRecord],
@@ -421,6 +407,7 @@ pub(crate) async fn run_required_indexers_with_discovered_worlds(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn run_required_indexers_exhaustive_typed_scoped_resumable_with_variants(
     repository_root: &Path,
     files: &[FileRecord],
@@ -1232,7 +1219,19 @@ async fn run_one_in_recovery_scope(
             spec.display_name
         );
     }
-    let output = run_with_runtime_identity(prepared_command, spec.display_name).await;
+    let output = match typescript_plan {
+        Some(plan) => typescript_inputs::run_worker(prepared_command, spec, installed, plan).await,
+        None => run_with_runtime_identity(prepared_command, spec.display_name)
+            .await
+            .map_err(|detail| {
+                indexer_failure(
+                    spec,
+                    SemanticIndexerRunFailureKind::InfrastructureFailed,
+                    SemanticIndexerRunPhase::Execution,
+                    detail,
+                )
+            }),
+    };
     if std::env::var_os("SNIFF_DEBUG_INDEXERS").is_some() {
         eprintln!(
             "[sniff] semantic indexer process returned: {}",
@@ -1318,14 +1317,7 @@ async fn run_one_in_recovery_scope(
             ),
         ));
     }
-    let output = output.map_err(|detail| {
-        indexer_failure(
-            spec,
-            SemanticIndexerRunFailureKind::InfrastructureFailed,
-            SemanticIndexerRunPhase::Execution,
-            detail,
-        )
-    })?;
+    let output = output?;
     if output.memory_limit_exceeded {
         return Err(indexer_process_failure(
             spec,

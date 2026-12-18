@@ -176,18 +176,6 @@ fn openai_response(content: serde_json::Value) -> String {
     .to_string()
 }
 
-fn intent_response() -> String {
-    openai_response(serde_json::json!({
-        "reviews": [{
-            "method_key": "m0",
-            "intent": "Return the method's declared value.",
-            "contract_status": "required",
-            "necessity_check": "The direct return implements the declared contract.",
-            "missing_evidence": []
-        }]
-    }))
-}
-
 fn clean_response() -> String {
     openai_response(serde_json::json!({
         "reviews": [{
@@ -202,7 +190,12 @@ fn synthesis_response() -> String {
     openai_response(serde_json::json!({"cases": []}))
 }
 
-fn spawn_sniff(root: &Path, endpoint: &str, resume: bool) -> Child {
+fn spawn_sniff_with_env(
+    root: &Path,
+    endpoint: &str,
+    resume: bool,
+    extra_env: &[(&str, &str)],
+) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sniff"));
     command
         .args(["--skip-dotenv", "--yes"])
@@ -216,6 +209,9 @@ fn spawn_sniff(root: &Path, endpoint: &str, resume: bool) -> Child {
         .env("SNIFF_LLM_METHOD_BATCH_SIZE", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
     if resume {
         command.arg("resume");
     }
@@ -223,6 +219,10 @@ fn spawn_sniff(root: &Path, endpoint: &str, resume: bool) -> Child {
         .arg(root)
         .spawn()
         .expect("sniff process should start")
+}
+
+fn spawn_sniff(root: &Path, endpoint: &str, resume: bool) -> Child {
+    spawn_sniff_with_env(root, endpoint, resume, &[])
 }
 
 fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
@@ -281,12 +281,9 @@ fn assert_method_transport_failure_resumes(failure: ProviderAction, expected_err
     let root = method_fixture();
     let journal = root.join(".sniff-journal.jsonl");
     let (endpoint, hits, requests) = spawn_provider(vec![
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
         failure,
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
-        ProviderAction::Json(synthesis_response()),
     ]);
 
     let interrupted = wait_for_output(spawn_sniff(&root, &endpoint, false), scan_deadline());
@@ -310,7 +307,7 @@ fn assert_method_transport_failure_resumes(failure: ProviderAction, expected_err
     assert_eq!(completed_method_units(&journal), 2);
     assert_eq!(
         hits.load(Ordering::SeqCst),
-        6,
+        3,
         "resume repeated a completed method; requests={:?}",
         requests.lock().expect("request log")
     );
@@ -339,17 +336,14 @@ fn forced_process_termination_resumes_without_repeating_completed_method() {
     let root = method_fixture();
     let journal = root.join(".sniff-journal.jsonl");
     let (endpoint, hits, requests) = spawn_provider(vec![
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
         ProviderAction::Stall,
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
-        ProviderAction::Json(synthesis_response()),
     ]);
 
     let mut interrupted = spawn_sniff(&root, &endpoint, false);
     let reached_checkpoint = wait_until(scan_deadline(), || {
-        completed_method_units(&journal) == 1 && hits.load(Ordering::SeqCst) >= 3
+        completed_method_units(&journal) == 1 && hits.load(Ordering::SeqCst) >= 2
     });
     if !reached_checkpoint {
         let completed = completed_method_units(&journal);
@@ -380,7 +374,7 @@ fn forced_process_termination_resumes_without_repeating_completed_method() {
     assert_eq!(completed_method_units(&journal), 2);
     assert_eq!(
         hits.load(Ordering::SeqCst),
-        6,
+        3,
         "resume repeated a completed method; requests={:?}",
         requests.lock().expect("request log")
     );
@@ -398,17 +392,16 @@ fn forced_process_termination_during_synthesis_resumes_without_repeating_methods
     let root = method_fixture();
     let journal = root.join(".sniff-journal.jsonl");
     let (endpoint, hits, requests) = spawn_provider(vec![
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
-        ProviderAction::Json(intent_response()),
         ProviderAction::Json(clean_response()),
         ProviderAction::Stall,
         ProviderAction::Json(synthesis_response()),
     ]);
 
-    let mut interrupted = spawn_sniff(&root, &endpoint, false);
+    let mut interrupted =
+        spawn_sniff_with_env(&root, &endpoint, false, &[("SNIFF_ENABLE_SYNTHESIS", "1")]);
     let reached_checkpoint = wait_until(scan_deadline(), || {
-        completed_method_units(&journal) == 2 && hits.load(Ordering::SeqCst) >= 5
+        completed_method_units(&journal) == 2 && hits.load(Ordering::SeqCst) >= 3
     });
     if !reached_checkpoint {
         let completed = completed_method_units(&journal);
@@ -430,7 +423,10 @@ fn forced_process_termination_during_synthesis_resumes_without_repeating_methods
     assert_eq!(completed_synthesis_units(&journal), 0);
     assert!(!root.join("sniff-report.md").exists());
 
-    let resumed = wait_for_output(spawn_sniff(&root, &endpoint, true), scan_deadline());
+    let resumed = wait_for_output(
+        spawn_sniff_with_env(&root, &endpoint, true, &[("SNIFF_ENABLE_SYNTHESIS", "1")]),
+        scan_deadline(),
+    );
     assert!(
         resumed.status.success(),
         "stdout={}\nstderr={}",
@@ -441,7 +437,7 @@ fn forced_process_termination_during_synthesis_resumes_without_repeating_methods
     assert_eq!(completed_synthesis_units(&journal), 1);
     assert_eq!(
         hits.load(Ordering::SeqCst),
-        6,
+        4,
         "resume repeated completed work; requests={:?}",
         requests.lock().expect("request log")
     );

@@ -24,6 +24,18 @@ pub fn parse_source_checked(file_path: &str, source_bytes: &[u8]) -> Result<File
     parser_impl::parse_source_checked(file_path, source_bytes)
 }
 
+/// Parse a file using the callable census used by production reviews.
+pub fn parse_file_for_review_checked(file_path: &str) -> Result<FileRecord, String> {
+    parser_impl::parse_file_for_review_checked(file_path)
+}
+
+pub fn parse_source_for_review_checked(
+    file_path: &str,
+    source_bytes: &[u8],
+) -> Result<FileRecord, String> {
+    parser_impl::parse_source_for_review_checked(file_path, source_bytes)
+}
+
 pub fn parse_file_symbols(file_path: &str) -> LocalFileSymbols {
     parser_impl::parse_file_symbols(file_path)
 }
@@ -37,11 +49,4 @@ pub fn parse_source_symbols_checked(
     source_bytes: &[u8],
 ) -> Result<LocalFileSymbols, String> {
     parser_impl::parse_source_symbols_checked(file_path, source_bytes)
-}
-
-pub(crate) fn parse_tree_sitter_source_checked(
-    file_path: &str,
-    source_bytes: &[u8],
-) -> Result<tree_sitter::Tree, String> {
-    parser_impl::parse_tree_sitter_source_checked(file_path, source_bytes)
 }

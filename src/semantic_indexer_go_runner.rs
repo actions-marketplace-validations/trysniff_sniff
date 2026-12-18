@@ -48,7 +48,7 @@ fn log_go_unit_phase_start(
 ) {
     if enabled {
         eprintln!(
-            "sniffbench semantic go timing world={world} kind={kind} unit={unit} phase={phase} event=start world_elapsed_ms={}",
+            "sniff semantic go timing world={world} kind={kind} unit={unit} phase={phase} event=start world_elapsed_ms={}",
             world_started.elapsed().as_millis()
         );
     }
@@ -63,7 +63,7 @@ fn log_go_unit_timing(
 ) {
     if enabled {
         eprintln!(
-            "sniffbench semantic go timing world={world} kind={kind} unit={unit} load_or_index_ms={} merge_ms={} checkpoint_ms={} checkpointed={}",
+            "sniff semantic go timing world={world} kind={kind} unit={unit} load_or_index_ms={} merge_ms={} checkpoint_ms={} checkpointed={}",
             durations.load_or_index.as_millis(),
             durations.merge.as_millis(),
             durations.checkpoint.as_millis(),
@@ -527,7 +527,7 @@ async fn run_go_compiler_world(
     let timing_enabled = std::env::var("SNIFF_BENCH_SEMANTIC_TIMING").as_deref() == Ok("1");
     let world_started = Instant::now();
     if timing_enabled {
-        eprintln!("sniffbench semantic go timing world={world_ordinal} phase=prepare event=start");
+        eprintln!("sniff semantic go timing world={world_ordinal} phase=prepare event=start");
     }
     let GoIndexerRunInputs {
         spec,
@@ -774,7 +774,7 @@ async fn run_go_compiler_world(
     }
     if timing_enabled {
         eprintln!(
-            "sniffbench semantic go timing world={world_ordinal} phase=prepare elapsed_ms={} completed_units={completed_unit_count} planned_units={}",
+            "sniff semantic go timing world={world_ordinal} phase=prepare elapsed_ms={} completed_units={completed_unit_count} planned_units={}",
             world_started.elapsed().as_millis(),
             assembly_units.len()
         );
@@ -959,7 +959,7 @@ async fn run_go_compiler_world(
         .splice(0..0, [context_invocation, inventory_invocation]);
     if timing_enabled {
         eprintln!(
-            "sniffbench semantic go timing world={world_ordinal} phase=complete total_ms={} completed_units={} planned_units={}",
+            "sniff semantic go timing world={world_ordinal} phase=complete total_ms={} completed_units={} planned_units={}",
             world_started.elapsed().as_millis(),
             completed_unit_count,
             assembly_units.len()

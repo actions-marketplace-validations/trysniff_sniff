@@ -48,6 +48,7 @@ pub struct AnalysisRun<'a> {
     pub scan_id: Option<&'a str>,
     pub budget_usd: Option<f64>,
     pub compiler_method_contexts: Option<&'a crate::semantic_method_join::CompilerMethodContexts>,
+    pub compiler_returned_callables: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 pub struct AnalysisResult {
@@ -73,7 +74,9 @@ impl Analyzer {
                 project_root: None,
                 callee_context: &[],
                 boundary_requirements: &[],
+                has_repository_external_visibility: dossier::has_external_visibility(method),
                 repository_private_unused_candidate: false,
+                compiler_returned_surface: false,
                 stale_discard_signature_proof: None,
             },
             None,
@@ -215,6 +218,7 @@ pub async fn analyze_with_client_and_graph_and_journal(
             scan_id: None,
             budget_usd: None,
             compiler_method_contexts: None,
+            compiler_returned_callables: None,
         },
         client,
         on_progress,
@@ -252,6 +256,7 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
         scan_id,
         budget_usd,
         compiler_method_contexts,
+        compiler_returned_callables,
     } = run;
     let analyzer = Arc::new(Analyzer {
         llm_client: client,
@@ -266,6 +271,8 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
     let dossier_index =
         dossier::build_dossier_repository_index(dossier_graph, context_file_records);
 
+    let compare_forwarding =
+        std::env::var("SNIFF_EXPERIMENT_FORWARDING_REVIEW").as_deref() == Ok("1");
     let mut jobs = Vec::new();
     let mut review_index = 0usize;
 
@@ -283,18 +290,21 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
                 ))
                 .cloned()
                 .unwrap_or_default();
-            let mut dossier = dossier::build_method_dossier_with_index(
+            let context_key = crate::semantic_method_join::method_context_key(
+                &method.file_path,
+                &method.name,
+                method.start_line,
+            );
+            let compiler_returned_surface =
+                compiler_returned_callables.is_some_and(|methods| methods.contains(&context_key));
+            let mut dossier = dossier::build_method_dossier_with_surface(
                 file,
                 method,
                 &dossier_index,
                 callee_context,
+                compiler_returned_surface,
             );
             if let Some(contexts) = compiler_method_contexts {
-                let context_key = crate::semantic_method_join::method_context_key(
-                    &method.file_path,
-                    &method.name,
-                    method.start_line,
-                );
                 let compiler_context = contexts.get(&context_key).ok_or_else(|| {
                     format!(
                         "compiler semantic context is missing for {}::{}:{}",
@@ -305,6 +315,9 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
                     .context
                     .push_str("\n\nCompiler-resolved semantic facts:\n");
                 dossier.context.push_str(compiler_context);
+                dossier.compare_forwarding = compare_forwarding
+                    && method.language == "typescript"
+                    && crate::semantic_method_join::has_direct_forwarding(compiler_context);
             }
             jobs.push(jobs::ReviewJob::Method {
                 index: review_index,
