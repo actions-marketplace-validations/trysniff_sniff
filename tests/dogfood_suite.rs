@@ -801,6 +801,7 @@ fn proof_mock_response(request: &str) -> Option<String> {
     let mut case_id = None;
     let mut evidence = None;
     let mut evidence_source = Vec::new();
+    let mut capturing_evidence = false;
     let mut in_fence = false;
 
     let mut flush = |case_id: &mut Option<&str>,
@@ -837,6 +838,7 @@ fn proof_mock_response(request: &str) -> Option<String> {
         if let Some(next_case_id) = line.strip_prefix("CASE ") {
             flush(&mut case_id, &mut evidence, &mut evidence_source);
             case_id = Some(next_case_id.trim());
+            capturing_evidence = false;
             in_fence = false;
             continue;
         }
@@ -854,14 +856,29 @@ fn proof_mock_response(request: &str) -> Option<String> {
             };
             evidence = Some((file_path.to_string(), start_line, end_line));
             evidence_source.clear();
+            capturing_evidence = true;
             in_fence = false;
             continue;
         }
-        if line.starts_with("```") {
-            in_fence = !in_fence;
+        if line.starts_with("FULL_METHOD ")
+            || line.starts_with("CALLER_METHOD ")
+            || line.starts_with("CALLER_SITE ")
+            || line.starts_with("COMPILER_FACTS ")
+        {
+            capturing_evidence = false;
+            in_fence = false;
             continue;
         }
-        if in_fence {
+        if capturing_evidence && line.starts_with("```") {
+            if in_fence {
+                in_fence = false;
+                capturing_evidence = false;
+            } else {
+                in_fence = true;
+            }
+            continue;
+        }
+        if capturing_evidence && in_fence {
             evidence_source.push(line.to_string());
         }
     }
