@@ -200,9 +200,10 @@ pub(super) async fn run_llm_checks(
     let mut proof_input = method_cases.clone();
     proof_input.extend(adjudication.cases);
     proof_input = crate::slop_cases::deduplicate_cases(proof_input)?;
+    let proof_files = merge_proof_files(input.file_records, input.context_file_records);
     let proof = crate::counterfactual::run_counterfactual_proof_with_context(
         &proof_input,
-        input.context_file_records,
+        &proof_files,
         Arc::clone(&client),
         crate::counterfactual::CounterfactualRunContext {
             journal_path: input.journal_path,
@@ -544,9 +545,81 @@ pub(super) async fn prepare_review_artifacts(
     })
 }
 
+fn merge_proof_files(target_files: &[FileRecord], context_files: &[FileRecord]) -> Vec<FileRecord> {
+    let target_by_lower_path = target_files
+        .iter()
+        .map(|file| (file.file_path.to_lowercase(), file))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut seen = HashSet::with_capacity(context_files.len() + target_files.len());
+    let mut merged = Vec::with_capacity(context_files.len() + target_files.len());
+    for file in context_files {
+        let key = file.file_path.to_lowercase();
+        seen.insert(key.clone());
+        merged.push(
+            target_by_lower_path
+                .get(&key)
+                .copied()
+                .unwrap_or(file)
+                .clone(),
+        );
+    }
+    for file in target_files {
+        if seen.insert(file.file_path.to_lowercase()) {
+            merged.push(file.clone());
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{annotate_llm_preflight_error, compact_progress_label};
+    use super::{annotate_llm_preflight_error, compact_progress_label, merge_proof_files};
+    use crate::types::{FileRecord, MethodRecord, Reference};
+
+    #[test]
+    fn merge_proof_files_preserves_target_references_and_retains_caller_context_files() {
+        let target_with_refs = FileRecord {
+            file_path: "src/commands.py".to_string(),
+            source: "def helper():\n    return 1\n".to_string(),
+            language: "python".to_string(),
+            methods: vec![MethodRecord {
+                name: "helper".to_string(),
+                file_path: "src/commands.py".to_string(),
+                source: "def helper():\n    return 1".to_string(),
+                loc: 2,
+                param_count: 0,
+                start_line: 1,
+                end_line: 2,
+                is_exported: false,
+                language: "python".to_string(),
+                nesting_depth: 0,
+                references: vec![Reference {
+                    file_path: "src/runtime.py".to_string(),
+                    line: 2,
+                    snippet: "return helper()".to_string(),
+                }],
+                real_ref_count: 1,
+            }],
+        };
+        let mut stale_context_copy = target_with_refs.clone();
+        stale_context_copy.methods[0].references.clear();
+        stale_context_copy.methods[0].real_ref_count = 0;
+        let caller_file = FileRecord {
+            file_path: "src/runtime.py".to_string(),
+            source: "def dispatch():\n    return helper()\n".to_string(),
+            language: "python".to_string(),
+            methods: vec![],
+        };
+
+        let merged = merge_proof_files(&[target_with_refs], &[stale_context_copy, caller_file]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].methods[0].references.len(), 1);
+        assert_eq!(
+            merged[0].methods[0].references[0].file_path,
+            "src/runtime.py"
+        );
+        assert_eq!(merged[1].file_path, "src/runtime.py");
+    }
 
     #[test]
     fn preflight_error_has_one_context_prefix() {
