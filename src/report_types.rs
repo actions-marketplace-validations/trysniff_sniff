@@ -198,6 +198,48 @@ pub struct RunStats {
     pub pricing_provenance_complete: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubsystemRollupKind {
+    DeadInternalSubgraph,
+    CrossFileDriftPair,
+    StructuralTwinFamily,
+    TransitiveTestOnlySubgraph,
+    ForwardingChain,
+    ScatteredStateMachine,
+}
+
+impl SubsystemRollupKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DeadInternalSubgraph => "Dead internal subgraph",
+            Self::CrossFileDriftPair => "Cross-file contract drift & twin",
+            Self::StructuralTwinFamily => "Structural twin family",
+            Self::TransitiveTestOnlySubgraph => "Test-only production subgraph",
+            Self::ForwardingChain => "Multi-hop forwarding chain",
+            Self::ScatteredStateMachine => "Scattered workflow state machine",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsystemRollupMember {
+    pub file_path: String,
+    pub method_name: String,
+    pub start_line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubsystemRollup {
+    pub kind: SubsystemRollupKind,
+    pub title: String,
+    pub members: Vec<SubsystemRollupMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_findings: Vec<String>,
+    pub what_it_does_today: String,
+    pub simplification_tradeoff: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunReport {
     pub file_verdicts: Vec<FileVerdict>,
@@ -207,5 +249,7 @@ pub struct RunReport {
     pub method_review_records: Vec<MethodReviewRecord>,
     /// Typed cases seeded from proven method findings; later synthesis may merge them.
     pub slop_cases: Vec<SlopCase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsystem_rollups: Vec<SubsystemRollup>,
     pub stats: RunStats,
 }

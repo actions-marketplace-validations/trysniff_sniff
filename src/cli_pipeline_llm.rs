@@ -1,7 +1,7 @@
 use crate::analyzer::{ReviewProgress, ReviewProgressCallback};
 use crate::config::ResolvedConfig;
 use crate::llm::LLMClient;
-use crate::report_types::{LLMVerdict, MethodReviewRecord, StaticFlag};
+use crate::report_types::{LLMVerdict, MethodReviewRecord, StaticFlag, SubsystemRollup};
 use crate::slop_cases::SlopCase;
 use crate::types::FileRecord;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
@@ -72,6 +72,7 @@ pub(super) async fn run_llm_checks(
         Vec<MethodReviewRecord>,
         Vec<SlopCase>,
         Vec<SlopCase>,
+        Vec<SubsystemRollup>,
         usize,
         usize,
         usize,
@@ -82,6 +83,7 @@ pub(super) async fn run_llm_checks(
     let llm_total = method_total;
     if llm_total == 0 {
         return Ok((
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -201,6 +203,10 @@ pub(super) async fn run_llm_checks(
     proof_input.extend(adjudication.cases);
     proof_input = crate::slop_cases::deduplicate_cases(proof_input)?;
     let proof_files = merge_proof_files(input.file_records, input.context_file_records);
+    let dossier_facts_by_unit = crate::semantic_method_join::compiler_contexts_by_unit_id(
+        &analysis.method_records,
+        &analysis.dossier_proof_facts,
+    );
     let proof = crate::counterfactual::run_counterfactual_proof_with_context(
         &proof_input,
         &proof_files,
@@ -210,6 +216,7 @@ pub(super) async fn run_llm_checks(
             scan_id: input.scan_id,
             budget_usd: input.budget_usd,
             compiler_contexts: Some(&graph_facts.compiler_methods),
+            dossier_facts: Some(&dossier_facts_by_unit),
             repository_context: Some(crate::repository_proof::RepositoryProofContext {
                 repository_root: input.repository_root,
                 test_command: input.proof_test_command,
@@ -255,6 +262,8 @@ pub(super) async fn run_llm_checks(
             }
         }
     }
+    let subsystem_rollups =
+        crate::analyzer::finalize_subsystem_rollups(analysis.subsystem_rollups, &proof.cases);
     let synthesis_cases = proof
         .cases
         .into_iter()
@@ -265,6 +274,7 @@ pub(super) async fn run_llm_checks(
         method_records,
         proofed_method_cases,
         synthesis_cases,
+        subsystem_rollups,
         in_tok
             + input.role_input_tokens
             + synthesis.input_tokens
@@ -285,6 +295,7 @@ pub(super) struct ReviewArtifacts {
     pub(super) method_records: Vec<MethodReviewRecord>,
     pub(super) method_cases: Vec<SlopCase>,
     pub(super) synthesis_cases: Vec<SlopCase>,
+    pub(super) subsystem_rollups: Vec<SubsystemRollup>,
     pub(super) in_tok: usize,
     pub(super) out_tok: usize,
     pub(super) cached_in_tok: usize,
@@ -486,6 +497,7 @@ pub(super) async fn prepare_review_artifacts(
         method_records,
         method_cases,
         synthesis_cases,
+        subsystem_rollups,
         fallback_in_tok,
         fallback_out_tok,
         fallback_cached_in_tok,
@@ -533,6 +545,7 @@ pub(super) async fn prepare_review_artifacts(
         method_records,
         method_cases,
         synthesis_cases,
+        subsystem_rollups,
         in_tok,
         out_tok,
         cached_in_tok,

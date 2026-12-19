@@ -8,6 +8,7 @@ use crate::semantic_index::{
 };
 use crate::semantic_indexer_manifest::{SemanticIndexerKind, required_indexers};
 use crate::types::FileRecord;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -15,6 +16,7 @@ use std::path::Path;
 #[path = "semantic_method_context_compaction.rs"]
 mod compaction;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompilerMethodEvidence {
     pub(crate) contexts: CompilerMethodContexts,
     pub(crate) references: Vec<CompilerMethodReference>,

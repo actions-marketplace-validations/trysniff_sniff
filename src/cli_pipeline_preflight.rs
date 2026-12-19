@@ -24,7 +24,17 @@ const UPPER_SECONDS_PER_REQUEST: usize = 120;
 pub(super) async fn build_compiler_method_contexts(
     repository_root: &Path,
     files: &[FileRecord],
-) -> Result<CompilerMethodEvidence, String> {
+    semantic_cache: &crate::semantic_cache::SemanticIndexCache,
+) -> Result<
+    (
+        CompilerMethodEvidence,
+        crate::semantic_cache::CacheDisposition,
+    ),
+    String,
+> {
+    if let Some(cached) = semantic_cache.load_compiler_evidence(repository_root, files)? {
+        return Ok((cached, crate::semantic_cache::CacheDisposition::Hit));
+    }
     let outcome = crate::semantic_indexer_runner::run_required_indexers_with_discovered_worlds(
         repository_root,
         files,
@@ -35,11 +45,13 @@ pub(super) async fn build_compiler_method_contexts(
     if let Some(failure) = outcome.failures.into_iter().next() {
         return Err(failure.detail);
     }
-    crate::semantic_method_join::build_compiler_method_evidence(
+    let evidence = crate::semantic_method_join::build_compiler_method_evidence(
         repository_root,
         files,
         &outcome.indexes,
-    )
+    )?;
+    semantic_cache.store_compiler_evidence(repository_root, files, &evidence)?;
+    Ok((evidence, crate::semantic_cache::CacheDisposition::Built))
 }
 
 #[derive(Debug, Clone)]

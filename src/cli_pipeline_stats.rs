@@ -1,5 +1,7 @@
 use crate::pricing::PricingRates;
-use crate::report_types::{LLMVerdict, MethodReviewRecord, RunReport, RunStats, StaticFlag};
+use crate::report_types::{
+    LLMVerdict, MethodReviewRecord, RunReport, RunStats, StaticFlag, SubsystemRollup,
+};
 use crate::slop_cases::SlopCase;
 use crate::types::{FileRecord, FindingTier};
 
@@ -132,6 +134,7 @@ pub(super) fn generate_stats(input: StatsInput<'_>) -> RunStats {
     stats
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_run_report_from_parts(
     file_records: &[FileRecord],
     static_flags: Vec<StaticFlag>,
@@ -139,6 +142,7 @@ pub(super) fn build_run_report_from_parts(
     method_review_records: Vec<MethodReviewRecord>,
     method_cases: Vec<SlopCase>,
     synthesis_cases: Vec<SlopCase>,
+    subsystem_rollups: Vec<SubsystemRollup>,
     stats: RunStats,
 ) -> (RunReport, bool) {
     let file_verdicts = crate::file_verdicts::build_file_verdicts_with_mode(
@@ -155,6 +159,7 @@ pub(super) fn build_run_report_from_parts(
         llm_verdicts: verdicts,
         method_review_records,
         slop_cases,
+        subsystem_rollups,
         stats,
     };
 

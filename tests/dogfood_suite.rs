@@ -864,6 +864,7 @@ fn proof_mock_response(request: &str) -> Option<String> {
             || line.starts_with("CALLER_METHOD ")
             || line.starts_with("CALLER_SITE ")
             || line.starts_with("COMPILER_FACTS ")
+            || line.starts_with("CLOSED_WORLD_DOSSIER_FACTS ")
         {
             capturing_evidence = false;
             in_fence = false;

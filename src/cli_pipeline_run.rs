@@ -430,6 +430,7 @@ async fn build_run_report(
         review.method_records,
         review.method_cases,
         review.synthesis_cases,
+        review.subsystem_rollups,
         stats,
     );
     Ok((report, has_issues, context_file_records))
@@ -510,16 +511,27 @@ pub async fn run(
         return Ok(3);
     }
     eprintln!("Building compiler semantic index...");
-    let compiler_method_evidence =
-        super::preflight::build_compiler_method_contexts(&repository_root, &all_file_records)
-            .await
-            .map_err(|err| IoError::other(format!("compiler semantic indexing failed: {err}")))?;
+    let (compiler_method_evidence, compiler_cache_disposition) =
+        super::preflight::build_compiler_method_contexts(
+            &repository_root,
+            &all_file_records,
+            &semantic_cache,
+        )
+        .await
+        .map_err(|err| IoError::other(format!("compiler semantic indexing failed: {err}")))?;
     let proof_commands =
         crate::config_loader::resolve_proof_commands(target_path).map_err(IoError::other)?;
-    eprintln!(
-        "Compiler semantic context ready for {} methods.",
-        compiler_method_evidence.contexts.len()
-    );
+    if compiler_cache_disposition == crate::semantic_cache::CacheDisposition::Hit {
+        eprintln!(
+            "Reused cached compiler semantic index for {} methods.",
+            compiler_method_evidence.contexts.len()
+        );
+    } else {
+        eprintln!(
+            "Compiler semantic context ready for {} methods.",
+            compiler_method_evidence.contexts.len()
+        );
+    }
     if journal_path.exists() {
         eprintln!("Resuming completed reviews from {}", journal_path.display());
     }

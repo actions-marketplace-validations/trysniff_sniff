@@ -81,6 +81,7 @@ fn clean_report() -> RunReport {
         llm_verdicts: vec![verdict],
         method_review_records: vec![record],
         slop_cases: Vec::new(),
+        subsystem_rollups: Vec::new(),
         stats: RunStats {
             files_scanned: 1,
             methods_analyzed: 1,

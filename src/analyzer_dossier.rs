@@ -1085,6 +1085,8 @@ mod chains;
 mod proofs;
 #[path = "analyzer_dossier_reachability.rs"]
 mod reachability;
+#[path = "analyzer_dossier_rollups.rs"]
+mod rollups;
 #[path = "analyzer_dossier_state_machines.rs"]
 mod state_machines;
 #[path = "analyzer_dossier_summaries.rs"]
@@ -1105,6 +1107,7 @@ use reachability::{
     ReachabilityFinding, ReachabilityMethodKey, build_reachability_index,
     lookup_reachability_finding,
 };
+pub(super) use rollups::{extract_candidate_subsystem_rollups, finalize_subsystem_rollups};
 use state_machines::{
     StateMachineFinding, StateMachineMethodKey, build_state_machine_index,
     lookup_state_machine_findings,
