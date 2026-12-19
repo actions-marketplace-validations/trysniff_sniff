@@ -170,7 +170,7 @@ pub(super) fn render_repository_facts(
         ));
         facts.push(format!(
             "owning object repository consumers: {}",
-            if_empty(object_owner_usage.clone())
+            if_empty_capped(object_owner_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
         ));
     } else if let Some(owner) = inline_object_owner {
         facts.push(format!(
@@ -180,11 +180,14 @@ pub(super) fn render_repository_facts(
     if object_owner.is_some() {
         facts.push(format!(
             "dynamic object enumeration evidence: {}",
-            if_empty(enumeration_evidence.clone())
+            if_empty_capped(enumeration_evidence.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
         ));
         facts.push(format!(
             "computed object-member invocation evidence: {}",
-            if_empty(computed_invocation_evidence.clone())
+            if_empty_capped(
+                computed_invocation_evidence.clone(),
+                MAX_REPOSITORY_EVIDENCE_ITEMS
+            )
         ));
     }
     if let Some(proof) = enumeration_invocation_proof.as_deref() {
@@ -206,19 +209,31 @@ pub(super) fn render_repository_facts(
     }
     facts.push(format!(
         "owner-qualified construction/invocation evidence: {}",
-        if_empty(owner_invocation_evidence.clone())
+        if_empty_capped(
+            owner_invocation_evidence.clone(),
+            MAX_REPOSITORY_EVIDENCE_ITEMS
+        )
     ));
     facts.push(format!(
         "path-resolved dynamic-import evidence: {}",
-        if_empty(dynamic_import_evidence.clone())
+        if_empty_capped(
+            dynamic_import_evidence.clone(),
+            MAX_REPOSITORY_EVIDENCE_ITEMS
+        )
     ));
     facts.push(format!(
         "path-resolved CommonJS import evidence: {}",
-        if_empty(commonjs_require_evidence.clone())
+        if_empty_capped(
+            commonjs_require_evidence.clone(),
+            MAX_REPOSITORY_EVIDENCE_ITEMS
+        )
     ));
     facts.push(format!(
         "matching private type/interface surface declarations requiring coordinated removal: {}",
-        if_empty(private_surface_declarations.clone())
+        if_empty_capped(
+            private_surface_declarations.clone(),
+            MAX_REPOSITORY_EVIDENCE_ITEMS
+        )
     ));
     if !returned_surface_entries.is_empty() {
         facts.push(format!(
@@ -436,7 +451,7 @@ pub(super) fn render_repository_facts(
     }
     facts.push(format!(
         "lexical call-site candidates not confirmed by the symbol graph: {}",
-        if_empty(lexical_call_sites.clone())
+        if_empty_capped(lexical_call_sites.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     facts.push(format!(
         "lexical call-site provenance chains:\n{}",
@@ -444,28 +459,31 @@ pub(super) fn render_repository_facts(
     ));
     facts.push(format!(
         "test usage and monkeypatch seams: test references in {}; seam references in {}",
-        if_empty(test_usage.clone()),
-        if_empty(seam_usage.clone())
+        if_empty_capped(test_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS),
+        if_empty_capped(seam_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     if !file_test_contract.is_empty() {
         facts.push(format!(
             "file-level test contract evidence (not a method caller): {}",
-            if_empty(file_test_contract)
+            if_empty_capped(file_test_contract, MAX_REPOSITORY_EVIDENCE_ITEMS)
         ));
     }
     if !file_content_test_contract.is_empty() {
         facts.push(format!(
             "tests inspect the containing file's source content: {}",
-            if_empty(file_content_test_contract.clone())
+            if_empty_capped(
+                file_content_test_contract.clone(),
+                MAX_REPOSITORY_EVIDENCE_ITEMS
+            )
         ));
     }
     facts.push(format!(
         "dependency-injection and callback replacement evidence: {}",
-        if_empty(callback_usage.clone())
+        if_empty_capped(callback_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     facts.push(format!(
         "callback-parameter dataflow evidence: {}",
-        if_empty(callback_provenance)
+        if_empty_capped(callback_provenance, MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     facts.push(format!(
         "callback-parameter invocation provenance chains:\n{}",
@@ -473,15 +491,18 @@ pub(super) fn render_repository_facts(
     ));
     facts.push(format!(
         "compatibility/deprecation evidence: {}",
-        if_empty(compatibility_usage.clone())
+        if_empty_capped(
+            compatibility_usage.clone(),
+            MAX_COMPATIBILITY_EVIDENCE_ITEMS
+        )
     ));
     facts.push(format!(
         "interface/protocol/override evidence: {}",
-        if_empty(protocol_usage.clone())
+        if_empty_capped(protocol_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     facts.push(format!(
         "non-call symbol or registration references: {}",
-        if_empty(non_call_usage.clone())
+        if_empty_capped(non_call_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
 
     let mut import_usage_records = index
@@ -562,11 +583,11 @@ pub(super) fn render_repository_facts(
     reexport_usage.dedup();
     facts.push(format!(
         "imports involving this method: {}",
-        if_empty(import_usage.clone())
+        if_empty_capped(import_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
     facts.push(format!(
         "exports and re-exports involving this method: {}",
-        if_empty(reexport_usage.clone())
+        if_empty_capped(reexport_usage.clone(), MAX_REPOSITORY_EVIDENCE_ITEMS)
     ));
 
     facts.push(format!(
