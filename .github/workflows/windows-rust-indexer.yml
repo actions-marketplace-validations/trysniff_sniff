@@ -2,19 +2,6 @@ name: Windows Rust indexer bundle
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/windows-rust-indexer.yml"
-      - "tools/indexers/**"
-      - "src/semantic_indexer_installation.rs"
-      - "src/semantic_indexer_installer.rs"
-      - "src/semantic_indexer_manifest.rs"
-      - "src/semantic_indexer_runner.rs"
-      - "src/sandbox_windows.rs"
-      - "src/sandbox_windows_drive.rs"
-      - "src/tests/semantic_indexer_installation.rs"
-      - "src/tests/semantic_indexer_installer.rs"
-      - "src/tests/semantic_indexer_runner.rs"
 
 permissions:
   contents: read

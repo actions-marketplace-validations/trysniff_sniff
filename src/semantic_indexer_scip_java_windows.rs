@@ -324,7 +324,9 @@ pub(super) fn install_rebuilt_zip_preserving_prefix(
         .write_all(&launcher_bytes[..prefix_len])
         .map_err(|error| format!("failed to preserve scip-java executable prefix: {error}"))?;
     let mut rebuilt = zip::ZipWriter::new(output);
-    rebuilt.set_raw_comment(archive_comment);
+    rebuilt
+        .set_raw_comment(archive_comment)
+        .map_err(|error| format!("failed to copy scip-java archive comment: {error}"))?;
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|error| {
             format!("failed to inspect rebuilt scip-java ZIP entry {index}: {error}")

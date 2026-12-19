@@ -2,6 +2,19 @@
 
 All notable changes to Sniff will be documented here.
 
+## 0.3.0 - 2026-12-19
+
+- Add compiler-backed semantic indexing (`sniff indexers`) in isolated sandboxes with a persistent cache so repeat and scoped runs skip re-indexing.
+- Add whole-repository structural analysis covering cross-file contract drift, dead internal and test-only call subgraphs, multi-hop forwarding chains, scattered workflow state, and callee side-effect summaries.
+- Add `## Subsystem Rollups` and `## Cross-File Contract Drift (Advisory)` sections to `sniff-report.md` to group related findings and explain simplification tradeoffs.
+- Redesign `sniff-report.md` into a ranked, verified-first report separating verified edits, advisory findings, edits rejected by checks, and unresolved reviews.
+- Keep evidence-backed findings as advisory (dropping unverified patches) instead of hiding them when a generated edit cannot be validated.
+- Add `--only <PATH>` and `--diff <REV>` to review selected files or git diffs while still indexing the full repository.
+- Add durable scan journals with `sniff status`, `sniff resume`, and `--budget-usd` pause-and-resume controls.
+- Remove the legacy optional file-level review mode in favor of exhaustive method reviews.
+- Support root `tsconfig.json` `"include"` globs on Windows and Python `@overload`-backed implementations during compiler indexing.
+- Update `zip` (`9.7.3`) and `rustls` (`0.23.49`) dependencies to resolve security advisories.
+
 ## 0.2.2 - 2026-08-06
 
 - Preserve function-valued object properties when their owning object has repository consumers.

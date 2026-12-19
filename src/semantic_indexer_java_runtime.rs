@@ -73,10 +73,20 @@ pub(super) fn system_gradle_launcher_jar(gradle: &Path) -> Result<PathBuf, Strin
                 candidate.display()
             )
         })?;
-        if archive
-            .file_names()
-            .any(|name| name == "org/gradle/launcher/GradleMain.class")
-        {
+        let mut has_gradle_main = false;
+        for name in archive.file_names() {
+            let name = name.map_err(|error| {
+                format!(
+                    "failed to decode entry name in system Gradle runtime {}: {error}",
+                    candidate.display()
+                )
+            })?;
+            if name == "org/gradle/launcher/GradleMain.class" {
+                has_gradle_main = true;
+                break;
+            }
+        }
+        if has_gradle_main {
             providers.push(candidate);
         }
     }

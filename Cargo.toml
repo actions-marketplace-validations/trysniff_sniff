@@ -1,6 +1,6 @@
 [package]
 name = "sniff-cli"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 autobins = false
@@ -65,7 +65,7 @@ toml_edit = "0.22"
 tree-sitter = "0.22"
 tree-sitter-go = "0.21"
 unicode-ident = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 tree-sitter-kotlin = { package = "tree-sitter-kotlin-ng", version = "1.1.0" }
 oxc_allocator = "0.13"
 oxc_parser = "0.13"
