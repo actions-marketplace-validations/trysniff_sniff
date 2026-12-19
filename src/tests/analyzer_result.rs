@@ -317,6 +317,38 @@ fn local_scope_rejects_a_hidden_signature_change() {
 }
 
 #[test]
+fn local_scope_allows_body_edits_mentioning_target_or_preserving_signature_or_discard_statement() {
+    let source = "def handler(a, b):\n    _ = (a, b)\n    return 0\n";
+    for simplification in [
+        "Delete the redundant check in the target helper while preserving the callable signature.",
+        "Remove the no-op parameter discard statement `_ = (a, b)` while keeping the signature unchanged.",
+    ] {
+        let result = serde_json::json!({
+            "tier": "kinda_slop",
+            "pattern": "ceremonial_logic",
+            "intent": "Return zero.",
+            "reason": "The no-op statement adds noise.",
+            "necessity_check": "The body statement is unnecessary.",
+            "contract_status": "unnecessary",
+            "contract_impact": "The callable signature and return value are unchanged.",
+            "dependency_impact": "Callers are unaffected.",
+            "simplification": simplification,
+            "change_scope": "local",
+            "behavior_status": "preserved",
+            "missing_evidence": [],
+            "evidence": [{
+                "start_line": 2,
+                "end_line": 2,
+                "quote": "_ = (a, b)"
+            }]
+        });
+        parse_semantic_method_review(&result, source, 1, 3).unwrap_or_else(|err| {
+            panic!("expected local scope to accept `{simplification}`: {err}")
+        });
+    }
+}
+
+#[test]
 fn semantic_review_uses_tier_as_the_sole_verdict_field() {
     let result = serde_json::json!({
         "smelly": true,

@@ -386,7 +386,7 @@ pub(crate) fn parse_semantic_method_review(
         && describes_signature_change(&simplification)
     {
         return Err(
-            "local change_scope cannot propose removing parameters or changing the callable signature"
+            "local change_scope cannot propose removing parameters or changing the callable signature; use change_scope \"signature\" if removing or altering parameters, keep the simplification body-only if preserving the signature, or return tier \"clean\" if unused parameters are required by a protocol/interface/callback contract"
                 .to_string(),
         );
     }
@@ -763,24 +763,135 @@ fn describes_callable_deletion(value: &str, declared_name: Option<&str>) -> bool
 }
 
 fn describes_signature_change(value: &str) -> bool {
-    let normalized = value.to_ascii_lowercase();
-    normalized.contains("signature")
-        || (["remove", "delete", "drop", "omit", "eliminate"]
-            .iter()
-            .any(|verb| normalized.contains(verb))
-            && [
-                "parameter",
-                "parameters",
-                "param",
-                "params",
-                "argument",
-                "arguments",
-                "arg",
-                "args",
-                "surface",
-            ]
-            .iter()
-            .any(|noun| normalized.contains(noun)))
+    let lower = value.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+
+    const SIGNATURE_PRESERVE_PRE: &[&str] = &[
+        "keep",
+        "keeping",
+        "preserve",
+        "preserving",
+        "retain",
+        "retaining",
+        "maintain",
+        "maintaining",
+        "without",
+        "same",
+        "existing",
+        "unchanged",
+        "intact",
+    ];
+    const SIGNATURE_MUTATION_VERBS: &[&str] = &[
+        "change",
+        "changing",
+        "alter",
+        "altering",
+        "modify",
+        "modifying",
+        "update",
+        "updating",
+        "narrow",
+        "narrowing",
+        "widen",
+        "widening",
+        "remove",
+        "removing",
+        "delete",
+        "deleting",
+        "drop",
+        "dropping",
+        "omit",
+        "omitting",
+        "eliminate",
+        "eliminating",
+        "add",
+        "adding",
+        "rename",
+        "renaming",
+        "simplify",
+        "simplifying",
+        "rewrite",
+        "rewriting",
+    ];
+
+    for (index, word) in words.iter().enumerate() {
+        if matches!(*word, "signature" | "signatures") {
+            let start = index.saturating_sub(4);
+            let pre_window = &words[start..index];
+            let post_window = &words[index + 1..(index + 3).min(words.len())];
+            let preserved = pre_window
+                .iter()
+                .any(|w| SIGNATURE_PRESERVE_PRE.contains(w))
+                || post_window
+                    .iter()
+                    .any(|w| *w == "unchanged" || *w == "intact" || *w == "preserved")
+                || (post_window.starts_with(&["the", "same"])
+                    || (post_window.first() == Some(&"as") && post_window.get(1) == Some(&"is")));
+            if !preserved && words.iter().any(|w| SIGNATURE_MUTATION_VERBS.contains(w)) {
+                return true;
+            }
+        }
+    }
+
+    const REMOVAL_VERBS: &[&str] = &[
+        "remove",
+        "removing",
+        "delete",
+        "deleting",
+        "drop",
+        "dropping",
+        "omit",
+        "omitting",
+        "eliminate",
+        "eliminating",
+    ];
+    const PARAM_NOUNS: &[&str] = &[
+        "parameter",
+        "parameters",
+        "param",
+        "params",
+        "argument",
+        "arguments",
+        "arg",
+        "args",
+        "surface",
+    ];
+    const LOCAL_DISCARD_MODIFIERS: &[&str] = &[
+        "discard",
+        "discards",
+        "assignment",
+        "assignments",
+        "unpack",
+        "unpacking",
+        "check",
+        "checks",
+        "validation",
+        "guard",
+        "guards",
+    ];
+
+    let has_removal_verb = words.iter().any(|w| REMOVAL_VERBS.contains(w));
+    if !has_removal_verb {
+        return false;
+    }
+
+    for (index, word) in words.iter().enumerate() {
+        if PARAM_NOUNS.contains(word) {
+            let next_is_local_body = words
+                .get(index + 1)
+                .is_some_and(|next| LOCAL_DISCARD_MODIFIERS.contains(next));
+            if !next_is_local_body {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn canonical_evidence_range(

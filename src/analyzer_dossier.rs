@@ -13,6 +13,9 @@ use std::sync::Arc;
 const MAX_LEXICAL_CALL_ROOTS: usize = 8;
 const MAX_LEXICAL_CHAIN_METHODS: usize = 16;
 const MAX_LEXICAL_CHAIN_DEPTH: usize = 2;
+const MAX_REPOSITORY_EVIDENCE_ITEMS: usize = 12;
+const MAX_COMPATIBILITY_EVIDENCE_ITEMS: usize = 8;
+const MAX_EVIDENCE_ENTRY_CHARS: usize = 320;
 
 #[derive(Debug, Clone)]
 pub(super) struct MethodDossier {
@@ -714,6 +717,38 @@ fn if_empty(lines: Vec<String>) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+fn if_empty_capped(lines: Vec<String>, max_items: usize) -> String {
+    if lines.is_empty() {
+        return "none established".to_string();
+    }
+    let total = lines.len();
+    let mut rendered = lines
+        .into_iter()
+        .take(max_items)
+        .map(|line| {
+            format!(
+                "- {}",
+                truncate_evidence_entry(&line, MAX_EVIDENCE_ENTRY_CHARS)
+            )
+        })
+        .collect::<Vec<_>>();
+    if total > max_items {
+        rendered.push(format!(
+            "- ... (+{} more matching occurrence(s) omitted; total={total})",
+            total - max_items
+        ));
+    }
+    rendered.join("\n")
+}
+
+fn truncate_evidence_entry(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let prefix: String = value.chars().take(max_chars).collect();
+    format!("{prefix}...")
 }
 
 fn type_leaf(name: &str) -> &str {
