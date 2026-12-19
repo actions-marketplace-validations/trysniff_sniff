@@ -63,6 +63,9 @@ pub(super) struct DossierRepositoryIndex<'a> {
     chains_by_method: HashMap<ChainMethodKey, Vec<ChainFinding>>,
     state_machines_by_method: HashMap<StateMachineMethodKey, Vec<StateMachineFinding>>,
     callee_summaries_by_method: HashMap<SummaryMethodKey, Vec<CalleeSummaryEntry>>,
+    echo_chambers: EchoChamberIndex,
+    cochange: CoChangeIndex,
+    python_unused_arg_lint_enforced: bool,
 }
 
 impl<'a> DossierRepositoryIndex<'a> {
@@ -293,6 +296,15 @@ pub(super) fn build_dossier_repository_index<'a>(
         build_state_machine_index(Some(graph), file_records, &test_runner_methods);
     let callee_summaries_by_method =
         build_callee_summary_index(file_records, &files_by_lower_path, &test_runner_methods);
+    let echo_chambers = build_echo_chamber_index(file_records, &test_runner_methods);
+    let cochange = build_cochange_index(
+        graph,
+        file_records,
+        &twins_by_method,
+        &state_machines_by_method,
+    );
+    let python_unused_arg_lint_enforced =
+        repo_enforces_python_unused_arg_lint(Path::new(&graph.project_root));
 
     DossierRepositoryIndex {
         graph,
@@ -314,7 +326,45 @@ pub(super) fn build_dossier_repository_index<'a>(
         chains_by_method,
         state_machines_by_method,
         callee_summaries_by_method,
+        echo_chambers,
+        cochange,
+        python_unused_arg_lint_enforced,
     }
+}
+
+fn repo_enforces_python_unused_arg_lint(project_root: &Path) -> bool {
+    if project_root.as_os_str().is_empty() {
+        return false;
+    }
+    for name in ["pyproject.toml", "ruff.toml", ".ruff.toml"] {
+        if let Ok(content) = std::fs::read_to_string(project_root.join(name)) {
+            let has_ruff = name.contains("ruff") || content.contains("[tool.ruff");
+            if has_ruff
+                && (content.contains("\"ARG\"")
+                    || content.contains("'ARG'")
+                    || content.contains("\"ARG0")
+                    || content.contains("'ARG0")
+                    || content.contains("\"ALL\"")
+                    || content.contains("'ALL'"))
+            {
+                return true;
+            }
+            if content.contains("reportUnusedParameter")
+                && !content.contains("reportUnusedParameter = \"none\"")
+                && !content.contains("reportUnusedParameter = false")
+            {
+                return true;
+            }
+        }
+    }
+    if let Ok(content) = std::fs::read_to_string(project_root.join("pyrightconfig.json"))
+        && content.contains("\"reportUnusedParameter\"")
+        && !content.contains("\"reportUnusedParameter\": \"none\"")
+        && !content.contains("\"reportUnusedParameter\": false")
+    {
+        return true;
+    }
+    false
 }
 
 fn nearest_js_ts_package_is_private(project_root: &str, file_path: &str) -> bool {
@@ -402,7 +452,7 @@ pub(super) fn build_method_dossier_with_index(
     index: &DossierRepositoryIndex<'_>,
     callees: Vec<Reference>,
 ) -> MethodDossier {
-    build_method_dossier_with_surface(file, method, index, callees, false)
+    build_method_dossier_with_surface(file, method, index, callees, false, None)
 }
 
 pub(super) fn build_method_dossier_with_surface(
@@ -411,6 +461,7 @@ pub(super) fn build_method_dossier_with_surface(
     index: &DossierRepositoryIndex<'_>,
     callees: Vec<Reference>,
     compiler_returned_surface: bool,
+    compiler_context: Option<&str>,
 ) -> MethodDossier {
     let graph = index.graph;
     let symbols = graph.files.get(&file.file_path);
@@ -422,7 +473,13 @@ pub(super) fn build_method_dossier_with_surface(
     let symbol_facts = symbols
         .map(|symbols| render_symbol_facts(symbols, method))
         .unwrap_or_else(|| "symbol graph: no parsed symbol record for this file".to_string());
-    let repository_facts = render_repository_facts(file, method, index, compiler_returned_surface);
+    let repository_facts = render_repository_facts(
+        file,
+        method,
+        index,
+        compiler_returned_surface,
+        compiler_context,
+    );
     let boundary_requirements = boundary_requirements(file, method, &repository_facts);
     let context = format!(
         "Method dossier:\n\
@@ -1117,6 +1174,10 @@ use repository::*;
 
 #[path = "analyzer_dossier_chains.rs"]
 mod chains;
+#[path = "analyzer_dossier_cochange.rs"]
+mod cochange;
+#[path = "analyzer_dossier_echo_chambers.rs"]
+mod echo_chambers;
 #[path = "analyzer_dossier_proofs.rs"]
 mod proofs;
 #[path = "analyzer_dossier_reachability.rs"]
@@ -1129,11 +1190,15 @@ mod state_machines;
 mod summaries;
 #[path = "analyzer_dossier_twins.rs"]
 mod twins;
+#[path = "analyzer_dossier_type_redundancy.rs"]
+mod type_redundancy;
 #[path = "analyzer_dossier_unused_params.rs"]
 mod unused_params;
 use chains::{
     ChainFinding, ChainMethodKey, build_chain_and_abstraction_index, lookup_chain_findings,
 };
+use cochange::{CoChangeIndex, build_cochange_index, lookup_cochange_notes};
+use echo_chambers::{EchoChamberIndex, build_echo_chamber_index, lookup_echo_chamber_findings};
 pub(super) use proofs::{
     duplicated_branch_construct, python_parameter_discard_block,
     rejected_non_exhaustive_duplicate_branch,
@@ -1153,6 +1218,7 @@ use summaries::{
     render_callee_summaries,
 };
 use twins::{StructuralTwin, TwinMethodKey, build_structural_twin_index};
+use type_redundancy::detect_type_proven_redundancies;
 use unused_params::unused_method_parameters;
 
 fn git_history(graph: &SymbolGraph, file_path: &str, method_name: &str) -> (String, bool) {

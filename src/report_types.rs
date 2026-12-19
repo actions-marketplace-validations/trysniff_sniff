@@ -207,6 +207,8 @@ pub enum SubsystemRollupKind {
     TransitiveTestOnlySubgraph,
     ForwardingChain,
     ScatteredStateMachine,
+    DtoEchoChamber,
+    ShotgunSurgeryCoupling,
 }
 
 impl SubsystemRollupKind {
@@ -218,6 +220,8 @@ impl SubsystemRollupKind {
             Self::TransitiveTestOnlySubgraph => "Test-only production subgraph",
             Self::ForwardingChain => "Multi-hop forwarding chain",
             Self::ScatteredStateMachine => "Scattered workflow state machine",
+            Self::DtoEchoChamber => "DTO / translation echo chamber",
+            Self::ShotgunSurgeryCoupling => "Empirical shotgun-surgery coupling",
         }
     }
 }
