@@ -767,9 +767,11 @@ pub(crate) fn validate_case_proofs_with_root(
                 downgrade_to_advisory_or_unresolved(&mut output, proof.reason.clone());
             }
             CounterfactualDecision::Validated => {
-                match validate_edits(case, &proof.edits, &files_by_path, repository_root) {
+                let canonical_edits =
+                    canonicalize_edit_paths(&proof.edits, &files_by_path, repository_root);
+                match validate_edits(case, &canonical_edits, &files_by_path, repository_root) {
                     Ok(compiler_validated) => {
-                        output.counterfactual_edits = proof.edits.clone();
+                        output.counterfactual_edits = canonical_edits;
                         output.proof_level = if compiler_validated {
                             crate::slop_cases::ProofLevel::P1CompilerValidated
                         } else {
@@ -830,6 +832,74 @@ fn downgrade_to_advisory_or_unresolved(output: &mut SlopCase, note: String) {
             .provenance
             .push("counterfactual:advisory".to_string());
     }
+}
+
+fn canonicalize_edit_paths(
+    edits: &[crate::slop_cases::CounterfactualEdit],
+    files_by_path: &HashMap<&str, &FileRecord>,
+    repository_root: Option<&Path>,
+) -> Vec<crate::slop_cases::CounterfactualEdit> {
+    edits
+        .iter()
+        .map(|edit| {
+            let mut resolved = edit.clone();
+            if let Some(canonical) =
+                resolve_known_edit_path(&edit.file_path, files_by_path, repository_root)
+            {
+                resolved.file_path = canonical.to_string();
+            }
+            resolved
+        })
+        .collect()
+}
+
+fn resolve_known_edit_path<'a>(
+    edit_path: &str,
+    files_by_path: &HashMap<&'a str, &FileRecord>,
+    repository_root: Option<&Path>,
+) -> Option<&'a str> {
+    if let Some((key, _)) = files_by_path.get_key_value(edit_path) {
+        return Some(*key);
+    }
+    let norm = |p: &str| {
+        let s = p.replace('\\', "/");
+        let s = s.strip_prefix("./").unwrap_or(&s);
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let target = norm(edit_path);
+    let exact_norm: Vec<&'a str> = files_by_path
+        .keys()
+        .copied()
+        .filter(|key| norm(key) == target)
+        .collect();
+    if exact_norm.len() == 1 {
+        return Some(exact_norm[0]);
+    }
+    if let Some(root) = repository_root {
+        let joined = norm(&root.join(edit_path).to_string_lossy());
+        let joined_matches: Vec<&'a str> = files_by_path
+            .keys()
+            .copied()
+            .filter(|key| norm(key) == joined)
+            .collect();
+        if joined_matches.len() == 1 {
+            return Some(joined_matches[0]);
+        }
+    }
+    let suffix = format!("/{target}");
+    let suffix_matches: Vec<&'a str> = files_by_path
+        .keys()
+        .copied()
+        .filter(|key| norm(key).ends_with(&suffix))
+        .collect();
+    if suffix_matches.len() == 1 {
+        return Some(suffix_matches[0]);
+    }
+    None
 }
 
 fn validate_edits(
@@ -1832,5 +1902,30 @@ mod tests {
             prompt.contains("     2 |     if _is_shell_mode(cfg):"),
             "expected numbered caller site line in CALLER_METHOD:\n{prompt}"
         );
+    }
+
+    #[test]
+    fn relative_edit_paths_canonicalize_to_known_repository_files() {
+        let full_path = "/repo/worker/src/routes/ops.ts";
+        let file = FileRecord {
+            file_path: full_path.to_string(),
+            language: "typescript".to_string(),
+            source: "function a() {\n  return 1;\n}\n".to_string(),
+            methods: vec![],
+        };
+        let mut files_by_path = std::collections::HashMap::new();
+        files_by_path.insert(file.file_path.as_str(), &file);
+        let edits = vec![crate::slop_cases::CounterfactualEdit {
+            file_path: "worker/src/routes/ops.ts".to_string(),
+            start_line: 2,
+            end_line: 2,
+            replacement: "  return 2;".to_string(),
+        }];
+        let resolved = super::canonicalize_edit_paths(
+            &edits,
+            &files_by_path,
+            Some(std::path::Path::new("/repo")),
+        );
+        assert_eq!(resolved[0].file_path, full_path);
     }
 }

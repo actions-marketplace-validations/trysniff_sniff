@@ -258,3 +258,63 @@ fn python_overloads_conditional_defs_and_properties_join_without_masking_normal_
     assert!(!err.contains("native_helper"), "{err}");
     assert!(!err.contains("label"), "{err}");
 }
+
+#[test]
+fn python_overload_implementation_binds_to_sibling_overload_scip_symbol() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("auth.py");
+    let source = concat!(
+        "from typing import overload\n",
+        "class Auth:\n",
+        "    @overload\n",
+        "    def __init__(self, username: str) -> None: ...\n",
+        "    @overload\n",
+        "    def __init__(self, username: bytes) -> None: ...\n",
+        "    def __init__(self, username: str | bytes) -> None:\n",
+        "        self.username = username\n",
+    );
+    fs::write(&path, source).unwrap();
+    let file = crate::parser::parse_file_for_review_checked(path.to_str().unwrap()).unwrap();
+    let mut tool = ToolInfo::new();
+    tool.name = "scip-python".into();
+    let mut metadata = Metadata::new();
+    metadata.tool_info = MessageField::some(tool);
+    metadata.text_document_encoding = EnumOrUnknown::new(TextEncoding::UTF8);
+    let mut document = Document::new();
+    document.relative_path = "auth.py".into();
+    document.language = "python".into();
+    document.position_encoding =
+        EnumOrUnknown::new(PositionEncoding::UTF8CodeUnitOffsetFromLineStart);
+    let id = "scip-python python demo 1 auth/Auth#__init__().".to_string();
+    let mut symbol = SymbolInformation::new();
+    symbol.symbol = id.clone();
+    symbol.display_name = "__init__".into();
+    symbol.kind = EnumOrUnknown::new(Kind::Method);
+    document.symbols.push(symbol);
+    // scip-python places the definition on the first @overload stub (line 4), omitting line 7.
+    let overload_line_text = source.lines().nth(3).unwrap();
+    let character = overload_line_text.find("__init__").unwrap() as i32;
+    document
+        .occurrences
+        .push(occurrence(&id, 3, character, 8, 1));
+    let mut input = Index::new();
+    input.metadata = MessageField::some(metadata);
+    input.documents.push(document);
+    let index = crate::semantic_index_scip::ingest_scip_bytes(
+        root.path(),
+        &input.write_to_bytes().unwrap(),
+    )
+    .unwrap();
+
+    let join = join_methods(root.path(), std::slice::from_ref(&file), &index).unwrap();
+    join.require_complete().unwrap();
+    let impl_binding = join
+        .bindings
+        .values()
+        .find(|b| b.method.name == "__init__" && b.method.start_line == 7)
+        .expect("implementation binding exists");
+    assert!(
+        matches!(impl_binding.symbol, SemanticResolution::Resolved { .. }),
+        "expected implementation to bind to sibling overload SCIP symbol, got {impl_binding:?}"
+    );
+}

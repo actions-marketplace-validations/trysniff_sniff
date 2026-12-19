@@ -3,6 +3,35 @@
 const fs = require('fs');
 const path = require('path');
 
+// On Windows, Node.js/libuv `fs.readdirSync("Z:/")` throws ENOENT on a bare
+// `subst` drive root even though `fs.readdirSync(".")` succeeds when cwd is
+// that drive root. Normalize that exact case before loading TypeScript so
+// root `tsconfig.json` files using `"include": [...]` discover all sources.
+if (process.platform === 'win32') {
+  const originalReaddirSync = fs.readdirSync;
+  fs.readdirSync = function patchedReaddirSync(targetPath, options) {
+    try {
+      return originalReaddirSync.call(this, targetPath, options);
+    } catch (error) {
+      if (
+        error &&
+        error.code === 'ENOENT' &&
+        typeof targetPath === 'string' &&
+        /^[A-Za-z]:[\\/]$/.test(targetPath)
+      ) {
+        const cwd = process.cwd();
+        if (
+          cwd.length <= 3 &&
+          cwd.slice(0, 2).toLowerCase() === targetPath.slice(0, 2).toLowerCase()
+        ) {
+          return originalReaddirSync.call(this, '.', options);
+        }
+      }
+      throw error;
+    }
+  };
+}
+
 const SCHEMA_VERSION = 2;
 const SOURCE_EXTENSIONS = [
   '.cjs',
