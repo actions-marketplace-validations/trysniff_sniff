@@ -13,6 +13,7 @@ All notable changes to Sniff will be documented here.
 - Add durable scan journals with `sniff status`, `sniff resume`, and `--budget-usd` pause-and-resume controls.
 - Remove the legacy optional file-level review mode in favor of exhaustive method reviews.
 - Support root `tsconfig.json` `"include"` globs on Windows and Python `@overload`-backed implementations during compiler indexing.
+- Update `zip` (`9.7.3`) and `rustls` (`0.23.49`) dependencies to resolve security advisories.
 
 ## 0.2.2 - 2026-08-06
 

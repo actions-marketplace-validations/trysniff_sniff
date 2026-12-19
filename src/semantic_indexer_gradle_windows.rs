@@ -250,13 +250,18 @@ fn rebuild_file_temp_jar(
             )
         })?;
     let mut rebuilt = zip::ZipWriter::new(output);
-    rebuilt.set_raw_comment(archive.comment().to_vec().into_boxed_slice());
+    rebuilt
+        .set_raw_comment(archive.comment().to_vec().into_boxed_slice())
+        .map_err(|error| format!("failed to copy Gradle archive comment: {error}"))?;
     let mut replacements = 0usize;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("failed to inspect Gradle runtime entry {index}: {error}"))?;
-        if entry.name() == TEMP_CLASS {
+        let is_temp_class = entry.name().map_err(|error| {
+            format!("failed to decode Gradle runtime entry {index} name: {error}")
+        })? == TEMP_CLASS;
+        if is_temp_class {
             let compression = entry.compression();
             drop(entry);
             rebuilt

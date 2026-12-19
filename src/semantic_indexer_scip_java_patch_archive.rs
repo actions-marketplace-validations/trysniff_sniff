@@ -80,18 +80,21 @@ pub(super) fn rebuild_kotlinc_jar(
     }
     let output = create_new(destination, "patched scip-kotlinc runtime")?;
     let mut rebuilt = ZipWriter::new(output);
-    rebuilt.set_raw_comment(archive.comment().to_vec().into_boxed_slice());
+    rebuilt
+        .set_raw_comment(archive.comment().to_vec().into_boxed_slice())
+        .map_err(|error| format!("failed to copy scip-kotlinc comment: {error}"))?;
     let mut replaced = 0usize;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("failed to inspect scip-kotlinc entry {index}: {error}"))?;
-        if registrar_class(entry.name()) {
-            replaced += 1;
-        } else if entry
+        let entry_name = entry
             .name()
-            .starts_with(&format!("{CLASS_PACKAGE}/SniffAnnotationCheckers"))
-        {
+            .map_err(|error| format!("failed to decode scip-kotlinc entry {index} name: {error}"))?
+            .into_owned();
+        if registrar_class(&entry_name) {
+            replaced += 1;
+        } else if entry_name.starts_with(&format!("{CLASS_PACKAGE}/SniffAnnotationCheckers")) {
             return Err(
                 "pinned scip-kotlinc already contains Sniff annotation classes".to_string(),
             );
@@ -182,7 +185,9 @@ pub(super) fn install_rebuilt_launcher(
         .write_all(prefix)
         .map_err(|error| format!("failed to preserve scip-java executable prefix: {error}"))?;
     let mut rebuilt = ZipWriter::new(output);
-    rebuilt.set_raw_comment(archive.comment().to_vec().into_boxed_slice());
+    rebuilt
+        .set_raw_comment(archive.comment().to_vec().into_boxed_slice())
+        .map_err(|error| format!("failed to copy scip-kotlinc comment: {error}"))?;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
@@ -266,7 +271,9 @@ fn replace_archive_entry<R: Read + Seek>(
     replacement: &Path,
     required_compression: Option<CompressionMethod>,
 ) -> Result<(), String> {
-    rebuilt.set_raw_comment(archive.comment().to_vec().into_boxed_slice());
+    rebuilt
+        .set_raw_comment(archive.comment().to_vec().into_boxed_slice())
+        .map_err(|error| format!("failed to copy scip-kotlinc comment: {error}"))?;
     let replacement = fs::read(replacement)
         .map_err(|error| format!("failed to read replacement for {target}: {error}"))?;
     let mut replaced = 0usize;
@@ -274,12 +281,17 @@ fn replace_archive_entry<R: Read + Seek>(
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("failed to inspect archive entry {index}: {error}"))?;
-        if entry.name() != target {
+        let entry_name = entry
+            .name()
+            .map_err(|error| format!("failed to decode archive entry {index} name: {error}"))?;
+        if entry_name != target {
+            drop(entry_name);
             rebuilt
                 .raw_copy_file(entry)
                 .map_err(|error| format!("failed to preserve archive entry {index}: {error}"))?;
             continue;
         }
+        drop(entry_name);
         let compression = entry.compression();
         if required_compression.is_some_and(|required| compression != required) {
             return Err(format!(
@@ -335,13 +347,16 @@ fn exact_entry_index<R: Read + Seek>(
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("failed to inspect archive entry {index}: {error}"))?;
-        if entry.name() == name {
+        let entry_name = entry
+            .name()
+            .map_err(|error| format!("failed to decode archive entry {index} name: {error}"))?;
+        if entry_name == name {
             matches.push(index);
-        } else if similarly_named.len() < 8 && entry.name().contains(basename) {
-            similarly_named.push(entry.name().to_string());
+        } else if similarly_named.len() < 8 && entry_name.contains(basename) {
+            similarly_named.push(entry_name.to_string());
         }
         if sample.len() < 8 {
-            sample.push(entry.name().to_string());
+            sample.push(entry_name.to_string());
         }
     }
     match matches.as_slice() {

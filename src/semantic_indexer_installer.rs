@@ -252,7 +252,16 @@ fn unpack_zip(root: &Path, spec: PinnedIndexer, bytes: &[u8]) -> Result<(), Stri
         if entry.is_dir() {
             continue;
         }
-        let name = Path::new(entry.name());
+        let entry_name = entry
+            .name()
+            .map_err(|error| {
+                format!(
+                    "{} archive contains an unreadable entry name: {error}",
+                    spec.display_name
+                )
+            })?
+            .into_owned();
+        let name = Path::new(&entry_name);
         let file_name = name
             .file_name()
             .and_then(|name| name.to_str())
@@ -269,9 +278,8 @@ fn unpack_zip(root: &Path, spec: PinnedIndexer, bytes: &[u8]) -> Result<(), Stri
             )
         }) {
             return Err(format!(
-                "{} archive contains an unsafe entry {}",
-                spec.display_name,
-                entry.name()
+                "{} archive contains an unsafe entry {entry_name}",
+                spec.display_name
             ));
         }
         let Some(relative) = expected.get(file_name) else {
