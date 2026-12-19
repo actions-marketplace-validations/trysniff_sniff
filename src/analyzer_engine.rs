@@ -1,7 +1,7 @@
 use crate::config::ResolvedConfig;
 use crate::env_value;
 use crate::llm::LLMClient;
-use crate::report_types::{LLMVerdict, MethodReviewRecord, StaticFlag};
+use crate::report_types::{LLMVerdict, MethodReviewRecord, StaticFlag, SubsystemRollup};
 use crate::types::{FileRecord, MethodRecord};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,6 +54,15 @@ pub struct AnalysisRun<'a> {
 pub struct AnalysisResult {
     pub verdicts: Vec<LLMVerdict>,
     pub method_records: Vec<MethodReviewRecord>,
+    pub dossier_proof_facts: std::collections::BTreeMap<String, String>,
+    pub subsystem_rollups: Vec<SubsystemRollup>,
+}
+
+pub(crate) fn finalize_subsystem_rollups(
+    candidates: Vec<SubsystemRollup>,
+    cases: &[crate::slop_cases::SlopCase],
+) -> Vec<SubsystemRollup> {
+    dossier::finalize_subsystem_rollups(candidates, cases)
 }
 
 pub fn summarize_journal(path: &std::path::Path) -> Result<JournalSummary, String> {
@@ -270,6 +279,9 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
     let callee_contexts = crate::callgraph::build_callee_context(file_records, dossier_graph);
     let dossier_index =
         dossier::build_dossier_repository_index(dossier_graph, context_file_records);
+    let subsystem_rollups =
+        dossier::extract_candidate_subsystem_rollups(&dossier_index, file_records);
+    let mut dossier_proof_facts = std::collections::BTreeMap::new();
 
     let compare_forwarding =
         std::env::var("SNIFF_EXPERIMENT_FORWARDING_REVIEW").as_deref() == Ok("1");
@@ -303,6 +315,16 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
                 &dossier_index,
                 callee_context,
                 compiler_returned_surface,
+            );
+            dossier_proof_facts.insert(
+                context_key.clone(),
+                format!(
+                    "closed-world private-unused candidate: {}\nrepository external visibility: {}\ncompiler returned surface: {}\nresolved repository callers: {}",
+                    dossier.repository_private_unused_candidate,
+                    dossier.has_repository_external_visibility,
+                    dossier.compiler_returned_surface,
+                    method.real_ref_count
+                ),
             );
             if let Some(contexts) = compiler_method_contexts {
                 let compiler_context = contexts.get(&context_key).ok_or_else(|| {
@@ -362,6 +384,8 @@ pub async fn analyze_with_client_and_graph_and_journal_with_context_and_records(
         AnalysisResult {
             verdicts: result.verdicts,
             method_records: result.method_records,
+            dossier_proof_facts,
+            subsystem_rollups,
         },
         total_in,
         total_out,

@@ -330,8 +330,12 @@ fn scan_line_checks(line: &str, usage: &mut BTreeMap<String, MethodFieldUsage>) 
                 .next()
                 .unwrap_or(lhs)
                 .trim();
-            let is_typeof_check =
-                local_lhs.starts_with("typeof ") || local_lhs.starts_with("typeof(");
+            let is_typeof_check = local_lhs.starts_with("typeof ")
+                || local_lhs.starts_with("typeof(")
+                || local_lhs.contains(" typeof ")
+                || local_lhs.contains(" typeof(")
+                || local_lhs.contains("!typeof ")
+                || local_lhs.contains("!typeof(");
             if !is_typeof_check
                 && let Some(field) = trailing_workflow_field(lhs)
                 && let Some(val) = leading_state_value(rhs)
@@ -1005,6 +1009,21 @@ mod tests {
                     && checked_not_written == &vec!["\"divergent\"".to_string()]
             ))),
             "expected scattered contract_status with checked-only \"divergent\", got {parser_hits:?}"
+        );
+    }
+
+    #[test]
+    fn typeof_checks_after_return_or_assignment_do_not_leak_js_type_names_as_state_values() {
+        let mut usage = BTreeMap::new();
+        scan_line_checks(
+            "return typeof record.status === \"number\" || typeof record.status === \"string\";",
+            &mut usage,
+        );
+        scan_line_checks("const ok = typeof item.status === \"string\";", &mut usage);
+        assert!(
+            usage.is_empty(),
+            "expected typeof checks to be ignored, got {} field(s)",
+            usage.len()
         );
     }
 }

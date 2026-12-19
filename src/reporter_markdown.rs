@@ -21,6 +21,7 @@ pub(super) fn write_markdown_report(
     if method_verdicts.is_empty() && run_report.stats.method_reviews_expected == 0 {
         render_file_only_findings(run_report, &mut md_lines);
     } else {
+        render_subsystem_rollups(&run_report.subsystem_rollups, &mut md_lines);
         render_contract_drift_cases(&run_report.slop_cases, &mut md_lines);
         render_case_tier(
             &run_report.slop_cases,
@@ -212,6 +213,70 @@ fn case_rank_key(
         method_name,
         case.case_id.as_str(),
     )
+}
+
+fn render_subsystem_rollups(
+    rollups: &[crate::report_types::SubsystemRollup],
+    md_lines: &mut Vec<String>,
+) {
+    if rollups.is_empty() {
+        return;
+    }
+    md_lines.push("## Subsystem Rollups".to_string());
+    md_lines.push(String::new());
+    md_lines.push(
+        "_Related methods grouped from repository-wide reachability, structural-twin, call-chain, and workflow-state graphs. Each rollup states what the cluster does today and the simplification tradeoff rather than issuing a blanket edit order._".to_string(),
+    );
+    md_lines.push(String::new());
+    for rollup in rollups {
+        md_lines.push(format!("### {}", rollup.title));
+        md_lines.push(String::new());
+        md_lines.push(format!("- **Cluster kind:** `{}`", rollup.kind.label()));
+        if !rollup.linked_findings.is_empty() {
+            md_lines.push(format!(
+                "- **Linked findings:** {}",
+                rollup.linked_findings.join(", ")
+            ));
+        }
+        if !rollup.members.is_empty() {
+            let mut rendered_members = rollup
+                .members
+                .iter()
+                .take(8)
+                .map(|member| {
+                    format!(
+                        "`{}:{}` :: `{}`",
+                        short_display_path(&member.file_path),
+                        member.start_line,
+                        member.method_name
+                    )
+                })
+                .collect::<Vec<_>>();
+            if rollup.members.len() > 8 {
+                rendered_members.push(format!("+{} more", rollup.members.len() - 8));
+            }
+            md_lines.push(format!("- **Members:** {}", rendered_members.join(", ")));
+        }
+        md_lines.push(format!(
+            "- **What it does today:** {}",
+            rollup.what_it_does_today
+        ));
+        md_lines.push(format!(
+            "- **Simplification tradeoff:** {}",
+            rollup.simplification_tradeoff
+        ));
+        md_lines.push(String::new());
+    }
+}
+
+fn short_display_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let parts = normalized.split('/').collect::<Vec<_>>();
+    if parts.len() <= 3 {
+        normalized
+    } else {
+        parts[parts.len() - 3..].join("/")
+    }
 }
 
 fn render_contract_drift_cases(cases: &[crate::slop_cases::SlopCase], md_lines: &mut Vec<String>) {
@@ -761,6 +826,7 @@ mod tests {
             llm_verdicts: vec![],
             method_review_records: vec![],
             slop_cases: vec![],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 files_scanned: 2,
                 methods_analyzed: 2,
@@ -787,6 +853,7 @@ mod tests {
             llm_verdicts: vec![],
             method_review_records: vec![],
             slop_cases: vec![],
+            subsystem_rollups: vec![],
             stats: RunStats::default(),
         };
         let out_path = temp_report_path();
@@ -819,6 +886,7 @@ mod tests {
             llm_verdicts: vec![],
             method_review_records: vec![],
             slop_cases: vec![],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 files_scanned: 1,
                 methods_analyzed: 1,
@@ -859,6 +927,7 @@ mod tests {
                 unresolved_assumptions: vec!["External contract is unknown".to_string()],
                 provenance: vec!["adversarial_verifier:unresolved".to_string()],
             }],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 method_reviews_expected: 1,
                 method_reviews_completed: 1,
@@ -906,6 +975,7 @@ mod tests {
                 unresolved_assumptions: Vec::new(),
                 provenance: vec!["method:src/demo.py:demo:10-12".to_string()],
             }],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 files_scanned: 1,
                 methods_analyzed: 1,
@@ -987,6 +1057,7 @@ mod tests {
             llm_verdicts: vec![unproven],
             method_review_records: vec![],
             slop_cases: vec![],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 method_reviews_expected: 1,
                 ..RunStats::default()
@@ -1035,6 +1106,7 @@ mod tests {
                 ],
                 provenance: vec!["counterfactual:disproved".to_string()],
             }],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 files_scanned: 1,
                 methods_analyzed: 1,
@@ -1090,6 +1162,7 @@ mod tests {
                 ],
                 provenance: vec!["counterfactual:advisory_contract_drift".to_string()],
             }],
+            subsystem_rollups: vec![],
             stats: RunStats {
                 files_scanned: 1,
                 methods_analyzed: 1,
@@ -1211,5 +1284,80 @@ mod tests {
             !md.contains("**Proof level:**"),
             "Proof level is already shown inside Verification:\n{md}"
         );
+    }
+
+    #[test]
+    fn subsystem_rollups_render_before_individual_findings_with_tradeoff() {
+        let report = RunReport {
+            file_verdicts: vec![],
+            static_flags: vec![],
+            llm_verdicts: vec![method_verdict(FindingTier::Slop)],
+            method_review_records: vec![],
+            slop_cases: vec![SlopCase {
+                case_id: "unit-dead".to_string(),
+                tier: FindingTier::Slop,
+                pattern: SlopPattern::ResidualMachinery,
+                mechanism: "Unreachable helper.".to_string(),
+                intent: "Publish release.".to_string(),
+                evidence: vec![crate::slop_cases::CaseEvidence {
+                    unit_id: "unit-dead".to_string(),
+                    file_path: "src/release_job.py".to_string(),
+                    method_name: "_publish_and_report".to_string(),
+                    start_line: 393,
+                    end_line: 401,
+                    quote: "def _publish_and_report():".to_string(),
+                }],
+                affected_units: vec!["unit-dead".to_string()],
+                contract_boundary: "Private helper.".to_string(),
+                counterfactual: "Delete dead helper.".to_string(),
+                counterfactual_edits: vec![],
+                proof_level: ProofLevel::P0SourceReasoning,
+                unresolved_assumptions: vec![],
+                provenance: vec![],
+            }],
+            subsystem_rollups: vec![crate::report_types::SubsystemRollup {
+                kind: crate::report_types::SubsystemRollupKind::DeadInternalSubgraph,
+                title: "Dead internal subgraph (2 methods) rooted at `src/release_job.py:393` :: `_publish_and_report`".to_string(),
+                members: vec![
+                    crate::report_types::SubsystemRollupMember {
+                        file_path: "src/release_job.py".to_string(),
+                        method_name: "_publish_and_report".to_string(),
+                        start_line: 393,
+                    },
+                    crate::report_types::SubsystemRollupMember {
+                        file_path: "src/release_job.py".to_string(),
+                        method_name: "_build_publishers".to_string(),
+                        start_line: 256,
+                    },
+                ],
+                linked_findings: vec!["`src/release_job.py` :: `_publish_and_report` (`Slop` / `residual_machinery`)".to_string()],
+                what_it_does_today: "An unreachable 2-method publishing island.".to_string(),
+                simplification_tradeoff: "Retiring the island together avoids leaving orphaned helpers behind.".to_string(),
+            }],
+            stats: RunStats {
+                files_scanned: 1,
+                methods_analyzed: 1,
+                method_reviews_expected: 1,
+                method_reviews_completed: 1,
+                ..RunStats::default()
+            },
+        };
+        let out_path = temp_report_path();
+        write_markdown_report(&report, &out_path, "$0.00").unwrap();
+        let md = fs::read_to_string(&out_path).unwrap();
+        let _ = fs::remove_file(&out_path);
+
+        let rollup_pos = md
+            .find("## Subsystem Rollups")
+            .expect("subsystem rollups heading");
+        let slop_pos = md.find("## Slop Findings").expect("slop findings heading");
+        assert!(
+            rollup_pos < slop_pos,
+            "rollups must appear above method cards:\n{md}"
+        );
+        assert!(md.contains("**Cluster kind:** `Dead internal subgraph`"));
+        assert!(md.contains("**What it does today:** An unreachable 2-method publishing island."));
+        assert!(md.contains("**Simplification tradeoff:** Retiring the island together"));
+        assert!(md.contains("_build_publishers"));
     }
 }

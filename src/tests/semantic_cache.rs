@@ -272,3 +272,60 @@ fn forced_termination_keeps_completed_semantic_artifact_reusable() {
     assert_eq!(disposition, CacheDisposition::Hit);
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn compiler_evidence_cache_hits_invalidates_on_edit_and_rejects_tampering() {
+    let (root, record, cache) = fixture("compiler-evidence");
+    let method = &record.methods[0];
+    let key = crate::semantic_method_join::method_context_key(
+        &record.file_path,
+        &method.name,
+        method.start_line,
+    );
+    let mut contexts = std::collections::BTreeMap::new();
+    contexts.insert(key, "visibility: private".to_string());
+    let evidence = crate::semantic_method_join::CompilerMethodEvidence {
+        contexts,
+        references: Vec::new(),
+        returned_callables: std::collections::BTreeSet::new(),
+    };
+
+    assert!(
+        cache
+            .load_compiler_evidence(&root, std::slice::from_ref(&record))
+            .unwrap()
+            .is_none()
+    );
+    cache
+        .store_compiler_evidence(&root, std::slice::from_ref(&record), &evidence)
+        .unwrap();
+    let loaded = cache
+        .load_compiler_evidence(&root, std::slice::from_ref(&record))
+        .unwrap()
+        .expect("expected cached compiler evidence hit");
+    assert_eq!(loaded, evidence);
+
+    // Editing source changes the fingerprint -> clean cache miss.
+    let mut edited = record.clone();
+    edited.source.push_str("\n// modified\n");
+    assert!(
+        cache
+            .load_compiler_evidence(&root, std::slice::from_ref(&edited))
+            .unwrap()
+            .is_none()
+    );
+
+    // Tampering with the stored artifact fails closed with identity mismatch.
+    let compiler_files = artifacts(&root.join("cache").join("compiler-evidence"));
+    assert_eq!(compiler_files.len(), 1);
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&compiler_files[0]).unwrap()).unwrap();
+    json["evidence"]["returned_callables"] = serde_json::json!(["tampered"]);
+    fs::write(&compiler_files[0], serde_json::to_vec(&json).unwrap()).unwrap();
+    let err = cache
+        .load_compiler_evidence(&root, std::slice::from_ref(&record))
+        .unwrap_err();
+    assert!(err.contains("identity mismatch"), "{err}");
+
+    fs::remove_dir_all(root).ok();
+}

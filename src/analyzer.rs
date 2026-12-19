@@ -12,6 +12,7 @@ pub type ReviewProgressCallback = Arc<dyn Fn(ReviewProgress) + Send + Sync>;
 #[path = "analyzer_engine.rs"]
 mod core;
 
+pub(crate) use core::finalize_subsystem_rollups;
 pub use core::{
     AnalysisResult, AnalysisRun, Analyzer, JournalSummary, analyze, analyze_with_client,
     analyze_with_client_and_graph, analyze_with_client_and_graph_and_journal,

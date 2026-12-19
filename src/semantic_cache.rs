@@ -11,7 +11,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const CACHE_FORMAT_VERSION: u32 = 4;
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_COMPILER_EVIDENCE_BYTES: u64 = 128 * 1024 * 1024;
 const INDEX_CONTRACT: &str = concat!("source-index-v5/", env!("CARGO_PKG_VERSION"));
+const COMPILER_EVIDENCE_CONTRACT: &str =
+    concat!("compiler-evidence-v1/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheDisposition {
@@ -28,6 +31,15 @@ struct SemanticArtifact {
     language: String,
     file_record: FileRecord,
     symbols: LocalFileSymbols,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CompilerEvidenceArtifact {
+    format_version: u32,
+    contract: String,
+    fingerprint: String,
+    payload_hash: String,
+    evidence: crate::semantic_method_join::CompilerMethodEvidence,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +149,75 @@ impl SemanticIndexCache {
 
     fn artifact_path(&self, key: &str) -> PathBuf {
         self.root.join(&key[..2]).join(format!("{key}.json"))
+    }
+
+    fn compiler_evidence_path(&self, fingerprint: &str) -> PathBuf {
+        self.root
+            .join("compiler-evidence")
+            .join(&fingerprint[..2])
+            .join(format!("{fingerprint}.json"))
+    }
+
+    pub(crate) fn load_compiler_evidence(
+        &self,
+        repository_root: &Path,
+        files: &[FileRecord],
+    ) -> Result<Option<crate::semantic_method_join::CompilerMethodEvidence>, String> {
+        if std::env::var("SNIFF_DISABLE_COMPILER_CACHE").as_deref() == Ok("1") {
+            return Ok(None);
+        }
+        let fingerprint = compiler_evidence_fingerprint(repository_root, files)?;
+        let path = self.compiler_evidence_path(&fingerprint);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let artifact = read_compiler_evidence_artifact(&path)?;
+        let expected_keys = expected_compiler_method_keys(files);
+        let actual_keys = artifact
+            .evidence
+            .contexts
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        if artifact.format_version != CACHE_FORMAT_VERSION
+            || artifact.contract != COMPILER_EVIDENCE_CONTRACT
+            || artifact.fingerprint != fingerprint
+            || artifact.payload_hash != compiler_evidence_payload_hash(&artifact.evidence)?
+            || actual_keys != expected_keys
+        {
+            return Err(format!(
+                "compiler semantic cache artifact identity mismatch at {}; remove the artifact and rerun",
+                path.display()
+            ));
+        }
+        Ok(Some(artifact.evidence))
+    }
+
+    pub(crate) fn store_compiler_evidence(
+        &self,
+        repository_root: &Path,
+        files: &[FileRecord],
+        evidence: &crate::semantic_method_join::CompilerMethodEvidence,
+    ) -> Result<(), String> {
+        if std::env::var("SNIFF_DISABLE_COMPILER_CACHE").as_deref() == Ok("1") {
+            return Ok(());
+        }
+        let fingerprint = compiler_evidence_fingerprint(repository_root, files)?;
+        let path = self.compiler_evidence_path(&fingerprint);
+        let payload_hash = compiler_evidence_payload_hash(evidence)?;
+        let artifact = CompilerEvidenceArtifact {
+            format_version: CACHE_FORMAT_VERSION,
+            contract: COMPILER_EVIDENCE_CONTRACT.to_string(),
+            fingerprint,
+            payload_hash,
+            evidence: evidence.clone(),
+        };
+        write_json_artifact_bounded(
+            &path,
+            &artifact,
+            MAX_COMPILER_EVIDENCE_BYTES,
+            "compiler-cache",
+        )
     }
 }
 
@@ -316,6 +397,144 @@ fn rebind_paths(artifact: &mut SemanticArtifact, file_path: &str) {
 }
 
 fn write_artifact(path: &Path, artifact: &SemanticArtifact) -> Result<(), String> {
+    write_json_artifact_bounded(path, artifact, MAX_ARTIFACT_BYTES, "semantic-cache")
+}
+
+fn compiler_evidence_payload_hash(
+    evidence: &crate::semantic_method_join::CompilerMethodEvidence,
+) -> Result<String, String> {
+    let bytes = serde_json::to_vec(evidence)
+        .map_err(|error| format!("failed to hash compiler evidence payload: {error}"))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn expected_compiler_method_keys(files: &[FileRecord]) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    for file in files {
+        for method in &file.methods {
+            keys.insert(crate::semantic_method_join::method_context_key(
+                &file.file_path,
+                &method.name,
+                method.start_line,
+            ));
+        }
+    }
+    keys
+}
+
+fn compiler_evidence_fingerprint(
+    repository_root: &Path,
+    files: &[FileRecord],
+) -> Result<String, String> {
+    let canonical_root = fs::canonicalize(repository_root).map_err(|error| {
+        format!(
+            "failed to resolve compiler cache repository root {}: {error}",
+            repository_root.display()
+        )
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(COMPILER_EVIDENCE_CONTRACT.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(normalize_path(&canonical_root).as_bytes());
+    hasher.update(b"\0");
+    // Include relevant repository build/compiler manifests so tsconfig/pyproject/Cargo changes invalidate.
+    const MANIFESTS: &[&str] = &[
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "tsconfig.json",
+        "jsconfig.json",
+        "pyproject.toml",
+        "pyrightconfig.json",
+        "setup.cfg",
+        "Cargo.toml",
+        "Cargo.lock",
+        "go.mod",
+        "go.sum",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "pom.xml",
+    ];
+    for manifest in MANIFESTS {
+        let candidate = canonical_root.join(manifest);
+        if let Ok(bytes) = fs::read(&candidate) {
+            hasher.update(b"manifest:");
+            hasher.update(manifest.as_bytes());
+            hasher.update(b":");
+            hasher.update(Sha256::digest(&bytes));
+            hasher.update(b"\0");
+        }
+    }
+    let mut entries = files
+        .iter()
+        .map(|file| {
+            let inv = method_inventory_hash(file)?;
+            Ok((
+                file.file_path.replace('\\', "/"),
+                sha256_text(&file.source),
+                inv,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    entries.sort();
+    for (path, source_hash, inv_hash) in entries {
+        hasher.update(b"file:");
+        hasher.update(path.as_bytes());
+        hasher.update(b":");
+        hasher.update(source_hash.as_bytes());
+        hasher.update(b":");
+        hasher.update(inv_hash.as_bytes());
+        hasher.update(b"\0");
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn read_compiler_evidence_artifact(path: &Path) -> Result<CompilerEvidenceArtifact, String> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        format!(
+            "failed to inspect compiler semantic cache {}: {error}",
+            path.display()
+        )
+    })?;
+    if metadata.len() > MAX_COMPILER_EVIDENCE_BYTES {
+        return Err(format!(
+            "compiler semantic cache artifact exceeds {} bytes: {}",
+            MAX_COMPILER_EVIDENCE_BYTES,
+            path.display()
+        ));
+    }
+    let file = File::open(path).map_err(|error| {
+        format!(
+            "failed to open compiler semantic cache {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_COMPILER_EVIDENCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            format!(
+                "failed to read compiler semantic cache {}: {error}",
+                path.display()
+            )
+        })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "compiler semantic cache artifact is corrupt at {}: {error}; remove the artifact and rerun",
+            path.display()
+        )
+    })
+}
+
+fn write_json_artifact_bounded<T: Serialize>(
+    path: &Path,
+    artifact: &T,
+    max_bytes: u64,
+    temp_prefix: &str,
+) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| {
         format!(
             "semantic cache artifact has no parent directory: {}",
@@ -337,10 +556,11 @@ fn write_artifact(path: &Path, artifact: &SemanticArtifact) -> Result<(), String
     })?;
     let bytes = serde_json::to_vec(artifact)
         .map_err(|error| format!("failed to serialize semantic cache artifact: {error}"))?;
-    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+    if bytes.len() as u64 > max_bytes {
         return Err(format!(
-            "semantic cache artifact for {} exceeds {} bytes",
-            artifact.symbols.file_path, MAX_ARTIFACT_BYTES
+            "semantic cache artifact at {} exceeds {} bytes",
+            path.display(),
+            max_bytes
         ));
     }
 
@@ -349,7 +569,7 @@ fn write_artifact(path: &Path, artifact: &SemanticArtifact) -> Result<(), String
         ".{}.{}.{}.{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("semantic-cache"),
+            .unwrap_or(temp_prefix),
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

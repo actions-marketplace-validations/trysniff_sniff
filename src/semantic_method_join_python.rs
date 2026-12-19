@@ -2,6 +2,163 @@ use crate::types::{FileRecord, MethodRecord};
 use rustpython_ast::{Expr, Stmt, Visitor, text_size::TextRange};
 use std::collections::HashSet;
 
+pub(super) fn overload_sibling_lines(file: &FileRecord, method: &MethodRecord) -> Vec<u32> {
+    if !file.language.eq_ignore_ascii_case("python") {
+        return Vec::new();
+    }
+    let Ok(parsed) = rustpython_parser::parse(
+        &file.source,
+        rustpython_parser::Mode::Module,
+        &file.file_path,
+    ) else {
+        return Vec::new();
+    };
+    let rustpython_ast::Mod::Module(module) = parsed else {
+        return Vec::new();
+    };
+    let starts = line_starts(&file.source);
+    let mut found = Vec::new();
+    collect_overload_siblings_in_block(
+        &module.body,
+        &starts,
+        &method.name,
+        method.start_line,
+        &mut found,
+    );
+    found
+}
+
+fn collect_overload_siblings_in_block(
+    statements: &[Stmt],
+    starts: &[usize],
+    target_name: &str,
+    target_line: usize,
+    out: &mut Vec<u32>,
+) -> bool {
+    let mut overload_lines_by_name = std::collections::HashMap::<String, Vec<u32>>::new();
+    for statement in statements {
+        match statement {
+            Stmt::FunctionDef(node) => {
+                let def_line = starts
+                    .partition_point(|offset| *offset <= u32::from(node.range.start()) as usize);
+                if node.decorator_list.iter().any(is_overload_decorator) {
+                    if let Ok(zero_based) = u32::try_from(def_line.saturating_sub(1)) {
+                        overload_lines_by_name
+                            .entry(node.name.to_string())
+                            .or_default()
+                            .push(zero_based);
+                    }
+                } else if node.name.as_str() == target_name && def_line == target_line {
+                    if let Some(lines) = overload_lines_by_name.get(target_name) {
+                        out.extend(lines.iter().copied());
+                    }
+                    return true;
+                }
+                if collect_overload_siblings_in_block(
+                    &node.body,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) {
+                    return true;
+                }
+            }
+            Stmt::AsyncFunctionDef(node) => {
+                let def_line = starts
+                    .partition_point(|offset| *offset <= u32::from(node.range.start()) as usize);
+                if node.decorator_list.iter().any(is_overload_decorator) {
+                    if let Ok(zero_based) = u32::try_from(def_line.saturating_sub(1)) {
+                        overload_lines_by_name
+                            .entry(node.name.to_string())
+                            .or_default()
+                            .push(zero_based);
+                    }
+                } else if node.name.as_str() == target_name && def_line == target_line {
+                    if let Some(lines) = overload_lines_by_name.get(target_name) {
+                        out.extend(lines.iter().copied());
+                    }
+                    return true;
+                }
+                if collect_overload_siblings_in_block(
+                    &node.body,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) {
+                    return true;
+                }
+            }
+            Stmt::ClassDef(node) => {
+                let matched = collect_overload_siblings_in_block(
+                    &node.body,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                );
+                if matched {
+                    return true;
+                }
+            }
+            Stmt::If(node) => {
+                let matched = collect_overload_siblings_in_block(
+                    &node.body,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) || collect_overload_siblings_in_block(
+                    &node.orelse,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                );
+                if matched {
+                    return true;
+                }
+            }
+            Stmt::Try(node) => {
+                let matched = collect_overload_siblings_in_block(
+                    &node.body,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) || collect_overload_siblings_in_block(
+                    &node.orelse,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) || collect_overload_siblings_in_block(
+                    &node.finalbody,
+                    starts,
+                    target_name,
+                    target_line,
+                    out,
+                ) || node.handlers.iter().any(|handler| {
+                    let rustpython_ast::ExceptHandler::ExceptHandler(h) = handler;
+                    collect_overload_siblings_in_block(
+                        &h.body,
+                        starts,
+                        target_name,
+                        target_line,
+                        out,
+                    )
+                });
+                if matched {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub(super) fn excluded_reason(file: &FileRecord, method: &MethodRecord) -> Option<String> {
     if !file.language.eq_ignore_ascii_case("python") {
         return None;

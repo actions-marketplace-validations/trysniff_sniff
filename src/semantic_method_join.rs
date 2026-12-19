@@ -318,6 +318,53 @@ fn bind_method(
         }
     }
 
+    if candidates.is_empty() && python_like {
+        let overload_lines = python_exclusions::overload_sibling_lines(file, method);
+        if !overload_lines.is_empty() {
+            for overload_line in overload_lines {
+                for (symbol_id, definition) in definition_lines
+                    .get(&document.path)
+                    .and_then(|lines| lines.get(&overload_line))
+                    .into_iter()
+                    .flatten()
+                {
+                    let symbol = index
+                        .symbols
+                        .get(symbol_id)
+                        .expect("definition index references an indexed symbol");
+                    let callable = matches!(
+                        symbol.kind.category,
+                        SemanticSymbolCategory::Callable
+                            | SemanticSymbolCategory::Constructor
+                            | SemanticSymbolCategory::Method
+                    );
+                    let named_python = symbol.display_name.as_deref() == Some(method.name.as_str());
+                    if callable || named_python {
+                        candidates.insert(symbol.id.clone(), (*definition).clone());
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                let reason =
+                    "Python @overload-backed implementation has no separate scip-python definition"
+                        .to_string();
+                return SemanticMethodBinding {
+                    method: key.clone(),
+                    symbol: SemanticResolution::Unresolved {
+                        reason: SemanticUnresolvedReason::MissingIndexerFact,
+                        raw_target: Some(method.name.clone()),
+                        detail: format!(
+                            "{}::{} is compiler-excluded: {reason}",
+                            key.file.0, key.name
+                        ),
+                    },
+                    definition: None,
+                    coverage: SemanticMethodCoverage::CompilerExcluded { reason },
+                };
+            }
+        }
+    }
+
     if candidates.is_empty() {
         if let Some(reason) = compiler_excluded_reason(file, method) {
             return SemanticMethodBinding {

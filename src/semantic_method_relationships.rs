@@ -7,18 +7,19 @@ use crate::semantic_index::{
     SemanticResolution, SemanticSymbolId,
 };
 use crate::types::FileRecord;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CompilerRelationshipKind {
     Call,
     Reference,
 }
 
 /// A compiler-resolved relationship between two uniquely joined methods.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CompilerMethodReference {
     pub variant: SemanticIndexVariant,
     pub kind: CompilerRelationshipKind,

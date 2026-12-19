@@ -1,0 +1,668 @@
+use super::DossierRepositoryIndex;
+use super::chains::ChainFinding;
+use super::reachability::ReachabilityFinding;
+use super::state_machines::StateMachineFinding;
+use super::twins::TwinKind;
+use crate::report_types::{SubsystemRollup, SubsystemRollupKind, SubsystemRollupMember};
+use crate::slop_cases::SlopCase;
+use crate::types::{FileRecord, FindingTier};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const MAX_SUBSYSTEM_ROLLUPS: usize = 10;
+
+pub(crate) fn extract_candidate_subsystem_rollups(
+    index: &DossierRepositoryIndex<'_>,
+    reviewed_files: &[FileRecord],
+) -> Vec<SubsystemRollup> {
+    let reviewed_paths: HashSet<String> = reviewed_files
+        .iter()
+        .map(|file| file.file_path.to_lowercase())
+        .collect();
+    if reviewed_paths.is_empty() {
+        return Vec::new();
+    }
+
+    let mut rollups = Vec::new();
+    collect_reachability_rollups(index, &reviewed_paths, &mut rollups);
+    collect_twin_rollups(index, &reviewed_paths, &mut rollups);
+    collect_forwarding_chain_rollups(index, &reviewed_paths, &mut rollups);
+    collect_state_machine_rollups(index, &reviewed_paths, &mut rollups);
+    rollups
+}
+
+pub(crate) fn finalize_subsystem_rollups(
+    candidates: Vec<SubsystemRollup>,
+    cases: &[SlopCase],
+) -> Vec<SubsystemRollup> {
+    let active_cases: Vec<&SlopCase> = cases
+        .iter()
+        .filter(|case| matches!(case.tier, FindingTier::Slop | FindingTier::KindaSlop))
+        .collect();
+
+    let mut finalized = Vec::new();
+    for mut rollup in candidates {
+        let mut linked = BTreeSet::new();
+        for case in &active_cases {
+            let matches_member = case.evidence.iter().any(|ev| {
+                let ev_path = normalize_path_key(&ev.file_path);
+                rollup.members.iter().any(|member| {
+                    normalize_path_key(&member.file_path) == ev_path
+                        && member.method_name == ev.method_name
+                })
+            });
+            if matches_member && let Some(ev) = case.evidence.first() {
+                linked.insert(format!(
+                    "`{}` :: `{}` (`{}` / `{}`)",
+                    short_path(&ev.file_path),
+                    ev.method_name,
+                    case.tier.label(),
+                    case.pattern.as_str()
+                ));
+            }
+        }
+        rollup.linked_findings = linked.into_iter().collect();
+
+        let keep = !rollup.linked_findings.is_empty()
+            || match rollup.kind {
+                SubsystemRollupKind::DeadInternalSubgraph => rollup.members.len() >= 2,
+                SubsystemRollupKind::TransitiveTestOnlySubgraph => rollup.members.len() >= 4,
+                SubsystemRollupKind::StructuralTwinFamily => rollup.members.len() >= 3,
+                SubsystemRollupKind::ScatteredStateMachine => true,
+                // Keep drift pairs and forwarding chains only when backed by an actual finding,
+                // so intentional distinct domain twins or public facades judged Clean never spam.
+                SubsystemRollupKind::CrossFileDriftPair | SubsystemRollupKind::ForwardingChain => {
+                    false
+                }
+            };
+        if keep {
+            finalized.push(rollup);
+        }
+    }
+
+    finalized.sort_by(|a, b| {
+        b.linked_findings
+            .is_empty()
+            .cmp(&a.linked_findings.is_empty())
+            .reverse()
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| b.members.len().cmp(&a.members.len()))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    finalized.truncate(MAX_SUBSYSTEM_ROLLUPS);
+    finalized
+}
+
+fn collect_reachability_rollups(
+    index: &DossierRepositoryIndex<'_>,
+    reviewed_paths: &HashSet<String>,
+    rollups: &mut Vec<SubsystemRollup>,
+) {
+    // Group DeadInternalSubgraph by sorted dead_roots, and TransitiveTestOnlySubgraph by (file_dir/file, nearest_test_root).
+    let mut dead_groups = BTreeMap::<Vec<String>, (usize, bool, Vec<SubsystemRollupMember>)>::new();
+    let mut test_only_groups =
+        BTreeMap::<(String, String), (usize, bool, Vec<SubsystemRollupMember>)>::new();
+
+    for ((lower_path, name, start_line), finding) in &index.reachability_by_method {
+        if !reviewed_paths.contains(lower_path) {
+            continue;
+        }
+        let actual_path = index
+            .file_records
+            .iter()
+            .find(|f| f.file_path.to_lowercase() == *lower_path)
+            .map(|f| f.file_path.clone())
+            .unwrap_or_else(|| lower_path.clone());
+        let member = SubsystemRollupMember {
+            file_path: actual_path.clone(),
+            method_name: name.clone(),
+            start_line: *start_line,
+        };
+        match finding {
+            ReachabilityFinding::DeadInternalSubgraph {
+                subgraph_size,
+                dead_roots,
+                has_exported_root,
+                ..
+            } => {
+                let entry = dead_groups
+                    .entry(dead_roots.clone())
+                    .or_insert_with(|| (*subgraph_size, *has_exported_root, Vec::new()));
+                entry.0 = entry.0.max(*subgraph_size);
+                entry.1 |= *has_exported_root;
+                for root_label in dead_roots {
+                    if let Some(root_member) = parse_method_label(root_label)
+                        && !entry.2.contains(&root_member)
+                    {
+                        entry.2.push(root_member);
+                    }
+                }
+                if !entry.2.contains(&member) {
+                    entry.2.push(member);
+                }
+            }
+            ReachabilityFinding::TransitiveTestOnlySubgraph {
+                subgraph_size,
+                nearest_test_root,
+                has_exported_root,
+                ..
+            } => {
+                let group_key = (
+                    short_path(&actual_path),
+                    short_method_label(nearest_test_root),
+                );
+                let entry = test_only_groups
+                    .entry(group_key)
+                    .or_insert_with(|| (*subgraph_size, *has_exported_root, Vec::new()));
+                entry.0 = entry.0.max(*subgraph_size);
+                entry.1 |= *has_exported_root;
+                if !entry.2.contains(&member) {
+                    entry.2.push(member);
+                }
+            }
+        }
+    }
+
+    for (dead_roots, (subgraph_size, has_exported_root, mut members)) in dead_groups {
+        members.sort_by(|a, b| {
+            a.file_path
+                .cmp(&b.file_path)
+                .then_with(|| a.start_line.cmp(&b.start_line))
+        });
+        let root_names = dead_roots
+            .iter()
+            .map(|label| short_method_label(label))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let display_size = subgraph_size.max(members.len());
+        let caveat = if has_exported_root {
+            " At least one subgraph root is module-exported; confirm no external package consumer invokes it before removing."
+        } else {
+            " All roots are repository-private with 0 resolved callers, 0 test references, and 0 exports."
+        };
+        rollups.push(SubsystemRollup {
+            kind: SubsystemRollupKind::DeadInternalSubgraph,
+            title: format!("Dead internal subgraph ({display_size} methods) rooted at {root_names}"),
+            members,
+            linked_findings: Vec::new(),
+            what_it_does_today: format!(
+                "An unreachable call subgraph of {display_size} production method(s) rooted at {root_names}; downstream helper(s) appear used only because they are called by dead ancestor(s) inside the same island."
+            ),
+            simplification_tradeoff: format!(
+                "Retiring the entire dead island together avoids leaving orphaned helper functions behind.{caveat}"
+            ),
+        });
+    }
+
+    for ((file_label, test_root), (subgraph_size, has_exported_root, mut members)) in
+        test_only_groups
+    {
+        members.sort_by(|a, b| {
+            a.file_path
+                .cmp(&b.file_path)
+                .then_with(|| a.start_line.cmp(&b.start_line))
+        });
+        let in_file_count = members.len();
+        let display_size = subgraph_size.max(in_file_count);
+        let scope_phrase = if in_file_count == display_size {
+            format!("{display_size} production method(s) in `{file_label}`")
+        } else {
+            format!(
+                "{display_size} production method(s) (including {in_file_count} in `{file_label}`)"
+            )
+        };
+        let caveat = if has_exported_root {
+            " Because at least one entry function is module-exported, check whether external consumers rely on this surface before treating it as obsolete."
+        } else {
+            " Confirm whether this internal helper cluster is kept as a deliberate test seam or is leftover code whose production callers were removed."
+        };
+        rollups.push(SubsystemRollup {
+            kind: SubsystemRollupKind::TransitiveTestOnlySubgraph,
+            title: format!(
+                "Test-only production subgraph in `{file_label}` ({display_size} methods)"
+            ),
+            members,
+            linked_findings: Vec::new(),
+            what_it_does_today: format!(
+                "{scope_phrase} have no resolved production entrypoint callers; the entire subgraph is currently exercised only via `{test_root}`."
+            ),
+            simplification_tradeoff: format!(
+                "Test-only reachability is a structural signal, not an automatic deletion command.{caveat}"
+            ),
+        });
+    }
+}
+
+fn collect_twin_rollups(
+    index: &DossierRepositoryIndex<'_>,
+    reviewed_paths: &HashSet<String>,
+    rollups: &mut Vec<SubsystemRollup>,
+) {
+    // 1. Cross-file guard-drift pairs (deduplicated undirected edges).
+    let mut seen_drift_pairs = HashSet::<(String, String)>::new();
+    // 2. Boilerplate connected components (union-find over >= 85% boilerplate twins).
+    let mut boilerplate_adj =
+        BTreeMap::<(String, String, usize), Vec<((String, String, usize), u8)>>::new();
+    let mut path_display = HashMap::<String, String>::new();
+    for file in index.file_records {
+        path_display.insert(file.file_path.to_lowercase(), file.file_path.clone());
+    }
+
+    for ((lower_path, name, start_line), twins) in &index.twins_by_method {
+        let actual_path = path_display
+            .get(lower_path)
+            .cloned()
+            .unwrap_or_else(|| lower_path.clone());
+        let src_in_scope = reviewed_paths.contains(lower_path);
+        for twin in twins {
+            let sib_lower = twin.sibling_file.to_lowercase();
+            let sib_in_scope = reviewed_paths.contains(&sib_lower);
+            if !src_in_scope && !sib_in_scope {
+                continue;
+            }
+            match twin.kind {
+                TwinKind::GuardDrift if !twin.same_file => {
+                    let a_id = format!("{lower_path}:{start_line}:{name}");
+                    let b_id = format!(
+                        "{sib_lower}:{}:{}",
+                        twin.sibling_start_line, twin.sibling_name
+                    );
+                    let edge = if a_id <= b_id {
+                        (a_id, b_id)
+                    } else {
+                        (b_id, a_id)
+                    };
+                    if !seen_drift_pairs.insert(edge) {
+                        continue;
+                    }
+                    let members = vec![
+                        SubsystemRollupMember {
+                            file_path: actual_path.clone(),
+                            method_name: name.clone(),
+                            start_line: *start_line,
+                        },
+                        SubsystemRollupMember {
+                            file_path: twin.sibling_file.clone(),
+                            method_name: twin.sibling_name.clone(),
+                            start_line: twin.sibling_start_line,
+                        },
+                    ];
+                    let drift_detail = twin
+                        .guard_drift_details
+                        .as_deref()
+                        .unwrap_or("control-flow/guard skeletons diverge");
+                    rollups.push(SubsystemRollup {
+                        kind: SubsystemRollupKind::CrossFileDriftPair,
+                        title: format!(
+                            "Cross-file drift pair: `{}` ({}) <-> `{}` ({}, {}% match)",
+                            name,
+                            short_path(&actual_path),
+                            twin.sibling_name,
+                            short_path(&twin.sibling_file),
+                            twin.similarity_pct
+                        ),
+                        members,
+                        linked_findings: Vec::new(),
+                        what_it_does_today: format!(
+                            "Two sibling implementations share {}% normalized structure but diverge ({drift_detail}; {}).",
+                            twin.similarity_pct, twin.diff_summary
+                        ),
+                        simplification_tradeoff: "Confirm which sibling defines the canonical contract before reconciling: merging eliminates a split source of truth, whereas keeping them separate only pays off if each path owns an intentionally distinct domain rule.".to_string(),
+                    });
+                }
+                TwinKind::Boilerplate => {
+                    let u = (lower_path.clone(), name.clone(), *start_line);
+                    let v = (
+                        sib_lower,
+                        twin.sibling_name.clone(),
+                        twin.sibling_start_line,
+                    );
+                    boilerplate_adj
+                        .entry(u.clone())
+                        .or_default()
+                        .push((v.clone(), twin.similarity_pct));
+                    boilerplate_adj
+                        .entry(v)
+                        .or_default()
+                        .push((u, twin.similarity_pct));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Connected components over boilerplate_adj.
+    let mut visited = HashSet::new();
+    let keys: Vec<_> = boilerplate_adj.keys().cloned().collect();
+    for start in keys {
+        if !visited.insert(start.clone()) {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut component = Vec::new();
+        let mut min_sim = 100u8;
+        while let Some(curr) = stack.pop() {
+            component.push(curr.clone());
+            if let Some(neighbors) = boilerplate_adj.get(&curr) {
+                for (next, sim) in neighbors {
+                    min_sim = min_sim.min(*sim);
+                    if visited.insert(next.clone()) {
+                        stack.push(next.clone());
+                    }
+                }
+            }
+        }
+        if component.len() < 3 {
+            continue;
+        }
+        let touches_scope = component
+            .iter()
+            .any(|(path, _, _)| reviewed_paths.contains(path));
+        if !touches_scope {
+            continue;
+        }
+        component.sort();
+        let distinct_files: BTreeSet<String> = component
+            .iter()
+            .map(|(path, _, _)| short_path(path_display.get(path).unwrap_or(path)))
+            .collect();
+        let members: Vec<SubsystemRollupMember> = component
+            .iter()
+            .map(|(path, name, line)| SubsystemRollupMember {
+                file_path: path_display
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| path.clone()),
+                method_name: name.clone(),
+                start_line: *line,
+            })
+            .collect();
+        let sample_names = members
+            .iter()
+            .take(4)
+            .map(|m| format!("`{}`", m.method_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        rollups.push(SubsystemRollup {
+            kind: SubsystemRollupKind::StructuralTwinFamily,
+            title: format!(
+                "Structural twin family ({} methods across {} file(s), >={min_sim}% match)",
+                members.len(),
+                distinct_files.len()
+            ),
+            members,
+            linked_findings: Vec::new(),
+            what_it_does_today: format!(
+                "Repeated implementation machinery shared by {sample_names} (and peers) with identical control-flow skeletons and >={min_sim}% normalized AST similarity."
+            ),
+            simplification_tradeoff: "High similarity alone does not mandate a shared abstraction: extracting a parameterized helper reduces duplicated maintenance only when these siblings evolve under one shared contract rather than intentionally independent paths.".to_string(),
+        });
+    }
+}
+
+fn collect_forwarding_chain_rollups(
+    index: &DossierRepositoryIndex<'_>,
+    reviewed_paths: &HashSet<String>,
+    rollups: &mut Vec<SubsystemRollup>,
+) {
+    let mut seen_chains = HashSet::<Vec<String>>::new();
+    for ((lower_path, _, _), findings) in &index.chains_by_method {
+        if !reviewed_paths.contains(lower_path) {
+            continue;
+        }
+        for finding in findings {
+            if let ChainFinding::MultiHopForwardingChain {
+                hop_count,
+                chain_labels,
+                has_exported_hop,
+            } = finding
+                && *hop_count >= 2
+                && seen_chains.insert(chain_labels.clone())
+            {
+                let members: Vec<SubsystemRollupMember> = chain_labels
+                    .iter()
+                    .filter_map(|label| parse_method_label(label))
+                    .collect();
+                let short_chain = chain_labels
+                    .iter()
+                    .map(|label| short_method_label(label))
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                let boundary_note = if *has_exported_hop {
+                    "At least one hop is module-exported: keep any stable public or test-injection boundary intact while collapsing purely internal middle hops."
+                } else {
+                    "All intermediate hops are internal pass-throughs with no branching, error handling, or preset arguments; collapsing them removes redundant call indirection."
+                };
+                rollups.push(SubsystemRollup {
+                    kind: SubsystemRollupKind::ForwardingChain,
+                    title: format!("Multi-hop forwarding chain ({hop_count} hops): {short_chain}"),
+                    members,
+                    linked_findings: Vec::new(),
+                    what_it_does_today: format!(
+                        "Calls traverse {hop_count} consecutive thin pass-through hops ({short_chain}) without adding validation, error translation, or preset arguments."
+                    ),
+                    simplification_tradeoff: boundary_note.to_string(),
+                });
+            }
+        }
+    }
+}
+
+fn collect_state_machine_rollups(
+    index: &DossierRepositoryIndex<'_>,
+    reviewed_paths: &HashSet<String>,
+    rollups: &mut Vec<SubsystemRollup>,
+) {
+    let mut by_field = BTreeMap::<
+        String,
+        (
+            usize,
+            usize,
+            usize,
+            Vec<String>,
+            Vec<String>,
+            Vec<String>,
+            Vec<SubsystemRollupMember>,
+        ),
+    >::new();
+    let mut path_display = HashMap::<String, String>::new();
+    for file in index.file_records {
+        path_display.insert(file.file_path.to_lowercase(), file.file_path.clone());
+    }
+
+    for ((lower_path, name, start_line), findings) in &index.state_machines_by_method {
+        if !reviewed_paths.contains(lower_path) {
+            continue;
+        }
+        let actual_path = path_display
+            .get(lower_path)
+            .cloned()
+            .unwrap_or_else(|| lower_path.clone());
+        let member = SubsystemRollupMember {
+            file_path: actual_path,
+            method_name: name.clone(),
+            start_line: *start_line,
+        };
+        for finding in findings {
+            if let StateMachineFinding::ScatteredStateField {
+                field_name,
+                total_files,
+                writer_count,
+                reader_count,
+                all_written_values,
+                all_checked_values,
+                checked_not_written,
+                ..
+            } = finding
+            {
+                let entry = by_field.entry(field_name.clone()).or_insert_with(|| {
+                    (
+                        *total_files,
+                        *writer_count,
+                        *reader_count,
+                        all_written_values.clone(),
+                        all_checked_values.clone(),
+                        checked_not_written.clone(),
+                        Vec::new(),
+                    )
+                });
+                if !entry.6.contains(&member) {
+                    entry.6.push(member.clone());
+                }
+            }
+        }
+    }
+
+    for (
+        field_name,
+        (total_files, writer_count, reader_count, written, checked, checked_only, mut members),
+    ) in by_field
+    {
+        members.sort_by(|a, b| {
+            a.file_path
+                .cmp(&b.file_path)
+                .then_with(|| a.start_line.cmp(&b.start_line))
+        });
+        let checked_only_note = if checked_only.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Checked-only values not literally assigned in scanned production files: [{}].",
+                checked_only.join(", ")
+            )
+        };
+        rollups.push(SubsystemRollup {
+            kind: SubsystemRollupKind::ScatteredStateMachine,
+            title: format!(
+                "Scattered workflow state `{field_name}` across {total_files} production files"
+            ),
+            members,
+            linked_findings: Vec::new(),
+            what_it_does_today: format!(
+                "`{field_name}` is written by {writer_count} method(s) (values: [{}]) and branched on by {reader_count} method(s) (values: [{}]) across {total_files} files.{checked_only_note}",
+                written.join(", "),
+                checked.join(", ")
+            ),
+            simplification_tradeoff: "Centralizing state transitions or typing the enum makes valid lifecycle states explicit; verify whether any checked-only values arrive from external APIs/storage before pruning branches.".to_string(),
+        });
+    }
+}
+
+fn parse_method_label(label: &str) -> Option<SubsystemRollupMember> {
+    let (file_and_line, method_name) = label.rsplit_once("::")?;
+    let (file_path, line_text) = file_and_line.rsplit_once(':')?;
+    let start_line = line_text.parse::<usize>().ok()?;
+    Some(SubsystemRollupMember {
+        file_path: file_path.to_string(),
+        method_name: method_name.to_string(),
+        start_line,
+    })
+}
+
+fn short_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let parts = normalized.split('/').collect::<Vec<_>>();
+    if parts.len() <= 3 {
+        normalized
+    } else {
+        parts[parts.len() - 3..].join("/")
+    }
+}
+
+fn short_method_label(label: &str) -> String {
+    if let Some(member) = parse_method_label(label) {
+        format!(
+            "`{}:{}` :: `{}`",
+            short_path(&member.file_path),
+            member.start_line,
+            member.method_name
+        )
+    } else {
+        format!("`{label}`")
+    }
+}
+
+fn normalize_path_key(path: &str) -> String {
+    path.replace('\\', "/").to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::product_contract::SlopPattern;
+    use crate::slop_cases::{CaseEvidence, ProofLevel};
+
+    fn sample_case(file: &str, method: &str, tier: FindingTier, pattern: SlopPattern) -> SlopCase {
+        SlopCase {
+            case_id: format!("unit-{method}"),
+            tier,
+            pattern,
+            mechanism: "sample".to_string(),
+            intent: "sample".to_string(),
+            evidence: vec![CaseEvidence {
+                unit_id: format!("unit-{method}"),
+                file_path: file.to_string(),
+                method_name: method.to_string(),
+                start_line: 10,
+                end_line: 12,
+                quote: "pass".to_string(),
+            }],
+            affected_units: vec![format!("unit-{method}")],
+            contract_boundary: "sample".to_string(),
+            counterfactual: "sample".to_string(),
+            counterfactual_edits: vec![],
+            proof_level: ProofLevel::P0SourceReasoning,
+            unresolved_assumptions: vec![],
+            provenance: vec![],
+        }
+    }
+
+    #[test]
+    fn finalize_keeps_finding_backed_drift_and_drops_clean_unlinked_drift() {
+        let candidates = vec![
+            SubsystemRollup {
+                kind: SubsystemRollupKind::CrossFileDriftPair,
+                title: "Cross-file drift pair: `_bump_semver`".to_string(),
+                members: vec![
+                    SubsystemRollupMember {
+                        file_path: "src/webhook_commands.py".to_string(),
+                        method_name: "_bump_semver".to_string(),
+                        start_line: 18,
+                    },
+                    SubsystemRollupMember {
+                        file_path: "src/tags.py".to_string(),
+                        method_name: "bump_semver".to_string(),
+                        start_line: 27,
+                    },
+                ],
+                linked_findings: vec![],
+                what_it_does_today: "divergent".to_string(),
+                simplification_tradeoff: "confirm canonical".to_string(),
+            },
+            SubsystemRollup {
+                kind: SubsystemRollupKind::CrossFileDriftPair,
+                title: "Cross-file drift pair: `intentional_clean`".to_string(),
+                members: vec![SubsystemRollupMember {
+                    file_path: "src/clean.py".to_string(),
+                    method_name: "intentional_clean".to_string(),
+                    start_line: 1,
+                }],
+                linked_findings: vec![],
+                what_it_does_today: "distinct".to_string(),
+                simplification_tradeoff: "distinct".to_string(),
+            },
+        ];
+
+        let cases = vec![sample_case(
+            "src/webhook_commands.py",
+            "_bump_semver",
+            FindingTier::KindaSlop,
+            SlopPattern::ContractDrift,
+        )];
+
+        let finalized = finalize_subsystem_rollups(candidates, &cases);
+        assert_eq!(finalized.len(), 1);
+        assert!(finalized[0].title.contains("_bump_semver"));
+        assert_eq!(finalized[0].linked_findings.len(), 1);
+        assert!(finalized[0].linked_findings[0].contains("contract_drift"));
+    }
+}
