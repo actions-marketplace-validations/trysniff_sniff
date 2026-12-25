@@ -46,9 +46,40 @@ pub(crate) struct StructuralSlopCandidate {
     pub(crate) secondary_end_line: Option<usize>,
     #[serde(default)]
     pub(crate) related_files: Vec<String>,
+    #[serde(default)]
+    pub(crate) cluster_key: Option<String>,
     pub(crate) proof_fact: String,
     pub(crate) binary_question: String,
     pub(crate) score: f64,
+}
+
+impl StructuralSlopCandidate {
+    /// Deterministic, line-shift-invariant identity used by `--since <rev>` to separate
+    /// newly introduced findings and grown clusters from pre-existing ones.
+    pub(crate) fn canonical_delta_key(&self) -> String {
+        if let Some(key) = &self.cluster_key {
+            return key.clone();
+        }
+        match self.kind {
+            SlopKind::SemanticClonePair => {
+                let a = format!("{}::{}", self.primary_file, self.primary_function);
+                let b = format!(
+                    "{}::{}",
+                    self.secondary_file.as_deref().unwrap_or(""),
+                    self.secondary_function.as_deref().unwrap_or("")
+                );
+                if a <= b {
+                    format!("s3:{a}|{b}")
+                } else {
+                    format!("s3:{b}|{a}")
+                }
+            }
+            _ => format!(
+                "{:?}:{}::{}",
+                self.kind, self.primary_file, self.primary_function
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -82,13 +113,22 @@ pub(crate) fn is_generated_source(src: &str) -> bool {
     false
 }
 
-fn monorepo_package_id(rel_path: &str) -> Option<&str> {
+pub(crate) fn monorepo_package_id(rel_path: &str) -> Option<&str> {
     let mut parts = rel_path.split('/');
     let first = parts.next()?;
     if matches!(first, "libs" | "packages" | "crates" | "apps" | "adapters") {
         return parts.next();
     }
+    if first == "sdk"
+        && let Some("packages") = parts.next()
+    {
+        return parts.next();
+    }
     None
+}
+
+pub(crate) fn same_monorepo_package(a: &str, b: &str) -> bool {
+    monorepo_package_id(a) == monorepo_package_id(b)
 }
 
 /// Run all 3 cross-file structural slop proofs (`S1`, `S2`, `S3`) across a `LocalConeIndex`.
@@ -323,6 +363,7 @@ fn detect_s1_pass_through_wrappers(
             secondary_line: sec_line,
             secondary_end_line: sec_end,
             related_files: Vec::new(),
+            cluster_key: None,
             proof_fact,
             binary_question,
             score,
@@ -553,6 +594,7 @@ fn detect_s2_constant_plumbed_params(
                     secondary_line: Some(sample_caller.line),
                     secondary_end_line: Some(sample_caller.line + 4),
                     related_files: Vec::new(),
+                    cluster_key: None,
                     proof_fact: format!(
                         "Parameter `{pname}` of internal `{}` ({} call sites) has zero semantic path to any return, throw, or side effect",
                         func.qual_name,
@@ -612,6 +654,7 @@ fn detect_s2_constant_plumbed_params(
                         secondary_line: Some(sample_caller.line),
                         secondary_end_line: Some(sample_caller.line + 4),
                         related_files: Vec::new(),
+                        cluster_key: None,
                         proof_fact: format!(
                             "Internal `{}` is called at {} site(s) across {} file(s), and parameter `{pname}` is {val_desc} at 100% of call sites{}",
                             func.qual_name,
@@ -1195,6 +1238,7 @@ fn detect_s3_semantic_clone_pairs(
                     secondary_line: Some(fb.func.start_line),
                     secondary_end_line: Some(fb.func.end_line),
                     related_files: Vec::new(),
+                    cluster_key: None,
                     proof_fact: format!(
                         "{} RVSDG semantic clone ({:.0}% structural/dataflow overlap): `{}` ({} LOC) vs `{}` ({} LOC){cross_package_note}",
                         if cross_file { "Cross-file" } else { "Same-file" },
@@ -1344,7 +1388,9 @@ pub(crate) fn detect_s4_dead_internal_helpers(
             if loc < 8 || func.name.len() < 5 || is_ignored_dead_helper_name(&func.name) {
                 continue;
             }
-            if has_registration_decorator_above(&lines, func.start_line) {
+            if has_registration_decorator_above(&lines, func.start_line)
+                || has_deprecation_marker(&lines, func.start_line, func.end_line)
+            {
                 continue;
             }
             // Check if referenced in ANY other production file.
@@ -1396,6 +1442,7 @@ pub(crate) fn detect_s4_dead_internal_helpers(
             secondary_line: None,
             secondary_end_line: None,
             related_files: Vec::new(),
+            cluster_key: None,
             proof_fact: format!(
                 "Internal helper `{}` ({loc} LOC) in `{file}` has 0 references anywhere in the repository outside its own body",
                 func.qual_name
@@ -1651,6 +1698,7 @@ pub(crate) fn detect_s5_ceremony_compression(
                     secondary_line: sec_line,
                     secondary_end_line: sec_end,
                     related_files: Vec::new(),
+                    cluster_key: None,
                     proof_fact: format!(
                         "{scope_prefix} `{}` by {:.0}% (cost {} -> {}): inlined_wrappers={:?}, deforested_fields={}, collapsed_branches={}, dead_params={:?}",
                         func.qual_name,
@@ -1994,6 +2042,7 @@ pub(crate) fn detect_s7_single_impl_abstractions(
             secondary_line: Some(impl_line),
             secondary_end_line: Some(impl_line + 12),
             related_files: Vec::new(),
+            cluster_key: None,
             proof_fact: format!(
                 "{} `{}` ({loc} LOC, {} methods) in `{}` has literally 1 concrete implementation (`{impl_name}` in `{impl_file}:{impl_line}`) and 0 test/mock implementations across the repository",
                 d.kind_label, d.name, d.method_count, d.file
@@ -2922,7 +2971,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
     }
 
     // 8A: Duplicated Value Sets
-    for ((_, vals), by_file) in valset_map {
+    for ((lf, vals), by_file) in valset_map {
         if by_file.len() < 2 {
             continue;
         }
@@ -2931,7 +2980,23 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             continue;
         }
         let canon_idx = pick_shared_file_index(&files);
-        let prim_idx = if canon_idx == 0 { 1 } else { 0 };
+        let prim_idx = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != canon_idx)
+            .min_by_key(|(_, f)| {
+                (
+                    if same_monorepo_package(f, files[canon_idx]) {
+                        0usize
+                    } else {
+                        1usize
+                    },
+                    f.len(),
+                    **f,
+                )
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(if canon_idx == 0 { 1 } else { 0 });
         let prim_file = files[prim_idx];
         let sec_file = files[canon_idx];
         let &(prim_owner, prim_line, prim_end) = &by_file[prim_file];
@@ -2943,12 +3008,12 @@ pub(crate) fn detect_s8_duplicated_knowledge(
         } else {
             format!("[{}]", preview_vals.join(", "))
         };
-        let pkgs: HashSet<Option<&str>> = files.iter().map(|f| monorepo_package_id(f)).collect();
-        let cross_pkg = if pkgs.len() > 1 {
+        let cross_pkg = if !same_monorepo_package(prim_file, sec_file) {
             " (cross-package)"
         } else {
             ""
         };
+        let cluster_key = format!("s8:valset:{lf}:{}", vals.join("|"));
 
         results.push(StructuralSlopCandidate {
             kind: SlopKind::DuplicatedKnowledge,
@@ -2961,6 +3026,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             secondary_line: Some(sec_line),
             secondary_end_line: Some(sec_end),
             related_files: files.iter().map(|f| (*f).to_string()).collect(),
+            cluster_key: Some(cluster_key),
             proof_fact: format!(
                 "Duplicated value set ({} files{cross_pkg}): {vals_str} declared across {}",
                 files.len(),
@@ -2975,7 +3041,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
     }
 
     // 8B: Duplicated Regexes
-    for ((_, pat), by_file) in regex_map {
+    for ((lf, pat), by_file) in regex_map {
         if by_file.len() < 2 {
             continue;
         }
@@ -2984,7 +3050,23 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             continue;
         }
         let canon_idx = pick_shared_file_index(&files);
-        let prim_idx = if canon_idx == 0 { 1 } else { 0 };
+        let prim_idx = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != canon_idx)
+            .min_by_key(|(_, f)| {
+                (
+                    if same_monorepo_package(f, files[canon_idx]) {
+                        0usize
+                    } else {
+                        1usize
+                    },
+                    f.len(),
+                    **f,
+                )
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(if canon_idx == 0 { 1 } else { 0 });
         let prim_file = files[prim_idx];
         let sec_file = files[canon_idx];
         let &(prim_owner, prim_line, prim_end) = &by_file[prim_file];
@@ -2994,12 +3076,12 @@ pub(crate) fn detect_s8_duplicated_knowledge(
         } else {
             pat.to_string()
         };
-        let pkgs: HashSet<Option<&str>> = files.iter().map(|f| monorepo_package_id(f)).collect();
-        let cross_pkg = if pkgs.len() > 1 {
+        let cross_pkg = if !same_monorepo_package(prim_file, sec_file) {
             " (cross-package)"
         } else {
             ""
         };
+        let cluster_key = format!("s8:regex:{lf}:{pat}");
 
         results.push(StructuralSlopCandidate {
             kind: SlopKind::DuplicatedKnowledge,
@@ -3012,6 +3094,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             secondary_line: Some(sec_line),
             secondary_end_line: Some(sec_end),
             related_files: files.iter().map(|f| (*f).to_string()).collect(),
+            cluster_key: Some(cluster_key),
             proof_fact: format!(
                 "Duplicated regex ({} files{cross_pkg}): `/{pat_short}/` declared across {}",
                 files.len(),
@@ -3026,7 +3109,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
     }
 
     // 8C: Duplicated Structural Type Schemas
-    for ((_, fields), by_file) in schema_map {
+    for ((lf, fields), by_file) in schema_map {
         if by_file.len() < 2 {
             continue;
         }
@@ -3035,7 +3118,23 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             continue;
         }
         let canon_idx = pick_shared_file_index(&files);
-        let prim_idx = if canon_idx == 0 { 1 } else { 0 };
+        let prim_idx = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != canon_idx)
+            .min_by_key(|(_, f)| {
+                (
+                    if same_monorepo_package(f, files[canon_idx]) {
+                        0usize
+                    } else {
+                        1usize
+                    },
+                    f.len(),
+                    **f,
+                )
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(if canon_idx == 0 { 1 } else { 0 });
         let prim_file = files[prim_idx];
         let sec_file = files[canon_idx];
         let &(prim_name, prim_line, prim_end) = &by_file[prim_file];
@@ -3053,12 +3152,12 @@ pub(crate) fn detect_s8_duplicated_knowledge(
         } else {
             format!("[{}]", fpreview.join(", "))
         };
-        let pkgs: HashSet<Option<&str>> = files.iter().map(|f| monorepo_package_id(f)).collect();
-        let cross_pkg = if pkgs.len() > 1 {
+        let cross_pkg = if !same_monorepo_package(prim_file, sec_file) {
             " (cross-package)"
         } else {
             ""
         };
+        let cluster_key = format!("s8:schema:{lf}:{}", fields.join("|"));
 
         results.push(StructuralSlopCandidate {
             kind: SlopKind::DuplicatedKnowledge,
@@ -3071,6 +3170,7 @@ pub(crate) fn detect_s8_duplicated_knowledge(
             secondary_line: Some(sec_line),
             secondary_end_line: Some(sec_end),
             related_files: files.iter().map(|f| (*f).to_string()).collect(),
+            cluster_key: Some(cluster_key),
             proof_fact: format!(
                 "Duplicated schema ({} files, {} identical fields{cross_pkg}): `{names_str}` with fields {fields_str} across {}",
                 files.len(),
@@ -3221,6 +3321,10 @@ fn build_short_helper_bag(func: &RvsdgFunction) -> BTreeMap<String, usize> {
     let mut bag = BTreeMap::<String, usize>::new();
     for n in &func.nodes {
         match &n.op {
+            RvsdgOp::Param { name, .. } if name.len() >= 3 && name != "self" && name != "cls" => {
+                *bag.entry(format!("param:{}", name.to_ascii_lowercase()))
+                    .or_insert(0) += 1;
+            }
             RvsdgOp::Call { callee, .. } => {
                 *bag.entry(format!("call:{callee}")).or_insert(0) += 3;
             }
@@ -3348,7 +3452,7 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
     }
 
     let mut results = Vec::new();
-    for ((_, _norm), by_file) in groups {
+    for ((lf, norm), by_file) in groups {
         if by_file.len() < 3 {
             continue;
         }
@@ -3357,26 +3461,35 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
             .map(|(f, func)| (f, func, build_short_helper_bag(func)))
             .collect();
 
-        // Body-similarity gate: select the largest cohesive subset around a medoid where every
-        // member has weighted Jaccard >= 0.30 against the medoid. This kills unrelated functions
-        // that merely happen to share a name (e.g. `install()` in unrelated subsystems).
+        // Body-similarity gate: build connected components over pairs with weighted Jaccard
+        // >= 0.15 and select the largest component of size >= 3. This keeps divergent copies of
+        // the same utility together (e.g. 3-line vs 7-line `isPlainObject`, or `.find` vs `.some`
+        // `hasFormatOfType`) while still rejecting zero-overlap unrelated same-name collisions.
+        let n_entries = entries.len();
+        let mut visited = vec![false; n_entries];
         let mut best_cluster: Vec<usize> = Vec::new();
-        for seed in 0..entries.len() {
-            if entries[seed].2.is_empty() {
+        for start in 0..n_entries {
+            if visited[start] || entries[start].2.is_empty() {
                 continue;
             }
-            let mut members = vec![seed];
-            for other in 0..entries.len() {
-                if other == seed || entries[other].2.is_empty() {
-                    continue;
-                }
-                let sim = bag_weighted_jaccard(&entries[seed].2, &entries[other].2);
-                if sim >= 0.30 {
-                    members.push(other);
+            let mut comp = Vec::new();
+            let mut queue = std::collections::VecDeque::new();
+            visited[start] = true;
+            queue.push_back(start);
+            while let Some(u) = queue.pop_front() {
+                comp.push(u);
+                for v in 0..n_entries {
+                    if visited[v] || entries[v].2.is_empty() {
+                        continue;
+                    }
+                    if bag_weighted_jaccard(&entries[u].2, &entries[v].2) >= 0.15 {
+                        visited[v] = true;
+                        queue.push_back(v);
+                    }
                 }
             }
-            if members.len() > best_cluster.len() {
-                best_cluster = members;
+            if comp.len() > best_cluster.len() {
+                best_cluster = comp;
             }
         }
         if best_cluster.len() < 3 {
@@ -3421,16 +3534,22 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
         let canon_throws = !canon_fn.throw_nodes.is_empty();
         let canon_arity = canon_fn.params.len();
 
-        // Pick the most divergent non-canonical copy as primary (so the oracle & user immediately see drift!).
+        // Pick the most divergent non-canonical copy as primary, preferring a copy in the same
+        // monorepo package as canonical when one exists so the oracle sees a direct same-package merge.
         let prim_pos = cluster
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != canon_pos)
-            .max_by_key(|(_, (_, func))| {
+            .max_by_key(|(_, (rel, func))| {
+                let same_pkg = usize::from(same_monorepo_package(rel, canon_file));
                 let throw_diff = usize::from(func.throw_nodes.is_empty() == canon_throws);
                 let async_diff = usize::from(func.is_async != canon_fn.is_async);
                 let arity_diff = usize::from(func.params.len() != canon_arity);
-                (throw_diff * 4 + async_diff * 2 + arity_diff, func.loc())
+                (
+                    same_pkg,
+                    throw_diff * 4 + async_diff * 2 + arity_diff,
+                    func.loc(),
+                )
             })
             .map(|(i, _)| i)
             .unwrap_or(if canon_pos == 0 { 1 } else { 0 });
@@ -3478,8 +3597,7 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
             || (async_cnt > 0 && async_cnt < cluster.len())
             || arities.len() > 1;
 
-        let pkgs: HashSet<Option<&str>> = files.iter().map(|f| monorepo_package_id(f)).collect();
-        let cross_pkg = if pkgs.len() > 1 {
+        let cross_pkg = if !same_monorepo_package(prim_file, canon_file) {
             " (cross-package)"
         } else {
             ""
@@ -3497,6 +3615,7 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
             secondary_line: Some(canon_fn.start_line),
             secondary_end_line: Some(canon_fn.end_line),
             related_files: files.iter().map(|f| (*f).to_string()).collect(),
+            cluster_key: Some(format!("s9:helper:{lf}:{norm}")),
             proof_fact: format!(
                 "Scattered helper `{}` duplicated across {} files{cross_pkg} ({}). Canonical candidate: `{canon_file}:{}` (`{}`). Other copies: {}",
                 canon_fn.name,
@@ -3521,4 +3640,76 @@ pub(crate) fn detect_s9_scattered_helpers(cone: &LocalConeIndex) -> Vec<Structur
     }
 
     results
+}
+
+/// Detect explicit deprecation markers in leading comments/attributes (e.g. `@deprecated`,
+/// `#[deprecated]`, `// deprecated`) or in the opening body/docstring (e.g. Python `.. deprecated::`,
+/// `DeprecationWarning`) so intentionally retained compatibility shims are not flagged by `S4`.
+fn has_deprecation_marker(lines: &[&str], start_line: usize, end_line: usize) -> bool {
+    let before_lo = start_line.saturating_sub(5);
+    let before_hi = start_line.saturating_sub(1).min(lines.len());
+    for line in &lines[before_lo..before_hi] {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("@deprecated")
+            || lower.contains("#[deprecated")
+            || ((lower.contains("//") || lower.contains('#') || lower.contains('*'))
+                && lower.contains("deprecated"))
+        {
+            return true;
+        }
+    }
+    let body_lo = start_line.saturating_sub(1).min(lines.len());
+    let body_hi = (start_line + 12).min(end_line).min(lines.len());
+    for line in &lines[body_lo..body_hi] {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains(".. deprecated::")
+            || lower.contains("deprecationwarning")
+            || lower.contains("@deprecated")
+            || (lower.contains("deprecated") && lower.contains("removed in"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Look up the exact `(symbol, start_line, end_line)` for `target_file` inside a multi-file
+/// `S8` or `S9` cluster so `--since <rev>` can point `primary_*` directly at a newly added copy.
+pub(crate) fn find_cluster_site_in_cone(
+    cone: &LocalConeIndex,
+    cand: &StructuralSlopCandidate,
+    target_file: &str,
+) -> Option<(String, usize, usize)> {
+    let ir = cone.files.get(target_file)?;
+    let key = cand.cluster_key.as_deref()?;
+    if let Some(rest) = key.strip_prefix("s9:helper:") {
+        let (_, norm) = rest.split_once(':')?;
+        let f = ir
+            .functions
+            .iter()
+            .find(|f| f.qual_name == f.name && normalize_helper_name(&f.name) == norm)?;
+        return Some((f.qual_name.clone(), f.start_line, f.end_line));
+    }
+    if let Some(rest) = key.strip_prefix("s8:valset:") {
+        let (_, joined) = rest.split_once(':')?;
+        let vs = ir
+            .value_sets
+            .iter()
+            .find(|v| v.values.join("|") == joined)?;
+        return Some((format!("value_set:{}", vs.owner), vs.line, vs.end_line));
+    }
+    if let Some(rest) = key.strip_prefix("s8:regex:") {
+        let (_, pat) = rest.split_once(':')?;
+        let rx = ir.regex_literals.iter().find(|r| r.pattern == pat)?;
+        return Some((format!("regex:{}", rx.owner), rx.line, rx.end_line));
+    }
+    if let Some(rest) = key.strip_prefix("s8:schema:") {
+        let (_, joined) = rest.split_once(':')?;
+        let sc = ir
+            .type_schemas
+            .iter()
+            .find(|s| s.fields.join("|") == joined)?;
+        return Some((sc.name.clone(), sc.line, sc.end_line));
+    }
+    None
 }

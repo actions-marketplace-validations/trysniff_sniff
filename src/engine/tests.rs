@@ -6067,4 +6067,122 @@ const ALLOWED_TIERS: [&str; 4] = ["enterprise", "founder", "hobby", "team"];
         rs_s8.iter().any(|c| c.proof_fact.contains("enterprise")),
         "S8 must detect duplicated Rust string value set: {rs_s8:?}"
     );
+
+    // 4. S4 deprecation suppression: deprecated compatibility shims must not be flagged as dead,
+    // while genuinely dead internal helpers still trigger S4.
+    let s4_src = r#"
+def _legacy_quote(etag: str, weak: bool = False) -> str:
+    """Quote an ETag value.
+
+    .. deprecated:: 3.2
+        Will be removed in 4.0. Use ETag.to_header instead.
+    """
+    prefix = "W/" if weak else ""
+    cleaned = etag.strip('"')
+    return f'{prefix}"{cleaned}"'
+
+def _forgotten_helper(value: str, target: str, pos: int) -> int:
+    """Dead leftover helper with zero callers."""
+    cleaned = value.strip()
+    if not cleaned:
+        return 0
+    try:
+        idx = cleaned.index(target, pos)
+        return idx
+    except ValueError:
+        return len(cleaned)
+"#;
+    let mut s4_cone = build_cone(&[("src/http.py", s4_src)]);
+    s4_cone.repo_root = std::path::PathBuf::from("__nonexistent_s4_test_root__");
+    let mut s4_sources = std::collections::HashMap::new();
+    s4_sources.insert("src/http.py".to_string(), s4_src.to_string());
+    let s4_hits = super::slop::detect_s4_dead_internal_helpers(&s4_cone, &s4_sources);
+    assert!(
+        !s4_hits
+            .iter()
+            .any(|c| c.primary_function == "_legacy_quote"),
+        "S4 must ignore explicitly deprecated compatibility shims: {s4_hits:?}"
+    );
+    assert!(
+        s4_hits
+            .iter()
+            .any(|c| c.primary_function == "_forgotten_helper"),
+        "S4 must still flag genuinely dead internal helpers: {s4_hits:?}"
+    );
+
+    // 5. S9 divergent-copy connected-component grouping + same-package canonical pairing:
+    let div_cone = build_cone(&[
+        (
+            "apps/api/src/lib/format-utils.ts",
+            r#"
+export function hasFormatOfType(formats: any[] | undefined, type: string) {
+    if (!formats) {
+        return undefined;
+    }
+    return formats.find((f) => f.type === type);
+}
+"#,
+        ),
+        (
+            "apps/api/src/service/request.ts",
+            r#"
+export function hasFormatOfType(formats: readonly any[] | undefined, type: string) {
+    if (!formats) return undefined;
+    return formats.find((format) => format.type === type);
+}
+"#,
+        ),
+        (
+            "apps/api/src/services/monitoring/store.ts",
+            r#"
+function hasFormatOfType(formats: unknown, type: string): boolean {
+    return (
+        Array.isArray(formats) &&
+        formats.some((format) => formatType(format) === type)
+    );
+}
+"#,
+        ),
+        (
+            "apps/api/src/services/monitoring/diff.ts",
+            r#"
+function isPlainObject(value: unknown): boolean {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+"#,
+        ),
+        (
+            "apps/api/src/services/logging/redact.ts",
+            r#"
+function isPlainObject(value: unknown): boolean {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+"#,
+        ),
+        (
+            "apps/api/src/service/hooks.ts",
+            r#"
+function isPlainObject(value: unknown): boolean {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+"#,
+        ),
+    ]);
+    let div_s9 = detect_s9_scattered_helpers(&div_cone);
+    assert!(
+        div_s9
+            .iter()
+            .any(|c| c.proof_fact.contains("hasFormatOfType") && c.related_files.len() == 3),
+        "S9 must keep divergent 3rd copy of `hasFormatOfType` in the cluster: {div_s9:?}"
+    );
+    assert!(
+        div_s9
+            .iter()
+            .any(|c| c.proof_fact.contains("isPlainObject") && c.related_files.len() == 3),
+        "S9 must keep 7-line prototype-checking `isPlainObject` grouped with 3-line copies: {div_s9:?}"
+    );
 }
