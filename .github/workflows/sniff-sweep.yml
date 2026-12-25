@@ -1,0 +1,38 @@
+name: Sniff Delta Sweep
+
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Baseline git commit SHA or tag to compare from (e.g. v0.4.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sniff-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sweep:
+    name: sniff-since-sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Sniff --since sweep
+        uses: ./
+        with:
+          since: ${{ inputs.since }}
+          check: slop
+          api_key: ${{ secrets.SNIFF_API_KEY }}
+          budget_usd: "0.05"
+          report_mode: summary-only
+          fail_on_findings: "false"
