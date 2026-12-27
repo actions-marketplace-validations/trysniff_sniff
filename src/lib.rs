@@ -1,7 +1,6 @@
 //! # Sniff (`sniff-cli`)
 //!
-//! Sniff is a fast, pure-Rust contract and structural slop analyzer for Python, TypeScript/JavaScript,
-//! and Rust codebases.
+//! Whole-repo structural slop and drift analyzer for TypeScript/JavaScript, Python, and Rust.
 //!
 //! **This crate is distributed primarily as the `sniff` CLI binary.** Its internal library modules
 //! are exposed for integration testing and are not a stable public Rust API.
@@ -15,13 +14,10 @@
 //! ## Quick Usage
 //!
 //! ```console
-//! sniff doctor              # Validate config, discovered files, and provider readiness
-//! sniff                     # Run full contract + structural slop scan (writes sniff-report.md)
-//! sniff --offline           # Run $0 deterministic static analysis without an API key
-//! sniff --diff main         # Scope findings to files changed relative to main
-//! sniff --only src/api.ts   # Scope findings to specific files/dirs with full-repo context
-//! sniff --check contracts   # Check broken contracts only (or `--check slop`)
-//! sniff --format json       # Emit structured JSON to stdout and sniff-report.json
+//! sniff --offline --check slop                    # $0 local deterministic scan
+//! sniff --since HEAD~15 --check slop              # Report only new or grown slop since a rev
+//! sniff --check slop --budget-usd 0.10            # Online scan (default: DeepSeek deepseek-flash)
+//! sniff doctor                                    # Validate config, discovery, and provider setup
 //! ```
 
 #[doc(hidden)]
