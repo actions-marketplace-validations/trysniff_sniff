@@ -133,12 +133,7 @@ jobs:
           if [ "$EXT" = "tar.gz" ]; then
             tar -czf "$RUNNER_TEMP/release-assets/sniff-${TAG}-${TARGET}.tar.gz" -C "$stage" "$EXE" LICENSE README.md
           else
-            python -c 'import sys, zipfile; from pathlib import Path
-z = Path(sys.argv[1]); s = Path(sys.argv[2])
-with zipfile.ZipFile(z, "w", compression=zipfile.ZIP_DEFLATED) as out:
-    for f in sys.argv[3:]:
-        out.write(s / f, f)
-' "$RUNNER_TEMP/release-assets/sniff-${TAG}-${TARGET}.zip" "$stage" "$EXE" LICENSE README.md
+            (cd "$stage" && python -m zipfile -c "$RUNNER_TEMP/release-assets/sniff-${TAG}-${TARGET}.zip" "$EXE" LICENSE README.md)
           fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
