@@ -32,7 +32,13 @@ From running `sniff --since 03862c4 --check slop` on `google-gemini/gemini-cli`:
 
 ## Quickstart
 
-Install [Rust](https://rustup.rs), then install Sniff:
+Run directly with Node.js (no Rust required):
+
+```console
+npx @trysniff/sniff --offline --check slop
+```
+
+Or install the native binary with [Cargo](https://rustup.rs) (or grab a prebuilt binary from [GitHub Releases](https://github.com/trysniff/sniff/releases)):
 
 ```console
 cargo install sniff-cli --locked

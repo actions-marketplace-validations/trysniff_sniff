@@ -4,6 +4,10 @@ description: >-
   cross-file slop since a PR base commit, previous release tag, or explicit git
   revision — staying silent when clean.
 
+branding:
+  icon: search
+  color: orange
+
 inputs:
   path:
     description: Repository subdirectory to scan
@@ -12,7 +16,7 @@ inputs:
   since:
     description: >-
       Baseline git revision for delta comparison (commit SHA or tag, e.g.
-      v0.4.0). Required for manual workflow_dispatch runs; automatically
+      v0.5.1). Required for manual workflow_dispatch runs; automatically
       resolved to the PR base SHA on pull_request events or the previous git tag
       on tag push events.
     required: false
@@ -28,7 +32,7 @@ inputs:
     required: false
     default: "false"
   api_key:
-    description: API key for the binary oracle (e.g. DeepSeek or OpenAI-compatible)
+    description: API key for online verification (e.g. DeepSeek or OpenAI-compatible)
     required: false
     default: ""
   endpoint:
@@ -36,15 +40,15 @@ inputs:
     required: false
     default: ""
   model:
-    description: Optional model name override for the binary oracle
+    description: Optional model name override for online verification
     required: false
     default: ""
   max_queries:
-    description: Maximum number of binary oracle queries per sweep
+    description: Maximum number of online verification queries per sweep
     required: false
     default: "24"
   budget_usd:
-    description: Stop admitting additional oracle queries above this USD cap
+    description: Stop admitting additional online queries above this USD cap
     required: false
     default: "0.10"
   report_mode:
@@ -58,7 +62,7 @@ inputs:
     required: false
     default: "false"
   binary_path:
-    description: Optional path to a prebuilt sniff binary (skips building from source)
+    description: Optional path to a prebuilt sniff binary (skips download/build)
     required: false
     default: ""
   github_token:
@@ -97,9 +101,39 @@ runs:
           exit 1
         fi
 
-    - name: Resolve Sniff cache key
-      id: bin-cache-key
+    - name: Download prebuilt Sniff release binary
+      id: prebuilt
       if: inputs.binary_path == ''
+      shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPO: ${{ github.action_repository }}
+      run: |
+        set -euo pipefail
+        dest_dir="${RUNNER_TEMP}/sniff-prebuilt"
+        repo="${ACTION_REPO:-trysniff/sniff}"
+        set +e
+        bin_path="$(python3 "${GITHUB_ACTION_PATH}/tools/action/download_binary.py" \
+          --tag "${ACTION_REF:-}" \
+          --runner-os "${RUNNER_OS}" \
+          --runner-arch "${RUNNER_ARCH}" \
+          --dest-dir "${dest_dir}" \
+          --repo "${repo}")"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] && [ -n "$bin_path" ]; then
+          echo "downloaded=true" >> "$GITHUB_OUTPUT"
+          echo "bin_path=${bin_path}" >> "$GITHUB_OUTPUT"
+        elif [ "$rc" -eq 10 ]; then
+          echo "downloaded=false" >> "$GITHUB_OUTPUT"
+          echo "bin_path=" >> "$GITHUB_OUTPUT"
+        else
+          exit "$rc"
+        fi
+
+    - name: Resolve Sniff cache key (source fallback)
+      id: bin-cache-key
+      if: inputs.binary_path == '' && steps.prebuilt.outputs.downloaded != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -113,19 +147,23 @@ runs:
         echo "bin_dir=${RUNNER_TEMP}/sniff-bin" >> "$GITHUB_OUTPUT"
         echo "bin_path=${RUNNER_TEMP}/sniff-bin/${exe}" >> "$GITHUB_OUTPUT"
 
-    - name: Restore cached Sniff binary
+    - name: Restore cached Sniff binary (source fallback)
       id: restore-bin
-      if: inputs.binary_path == ''
+      if: inputs.binary_path == '' && steps.prebuilt.outputs.downloaded != 'true'
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ steps.bin-cache-key.outputs.bin_dir }}
         key: ${{ steps.bin-cache-key.outputs.key }}
 
-    - name: Build Sniff binary on cache miss
-      if: inputs.binary_path == '' && steps.restore-bin.outputs.cache-hit != 'true'
+    - name: Build Sniff binary on cache miss (source fallback)
+      if: inputs.binary_path == '' && steps.prebuilt.outputs.downloaded != 'true' && steps.restore-bin.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
+        if ! command -v cargo >/dev/null 2>&1; then
+          echo "::error::cargo is not installed. Pin a release tag (e.g. uses: trysniff/sniff@v0.5.1) to use prebuilt binaries, or install Rust with dtolnay/rust-toolchain."
+          exit 1
+        fi
         mkdir -p "${{ steps.bin-cache-key.outputs.bin_dir }}"
         cargo build --release --locked --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml" --bin sniff
         exe="sniff"
@@ -138,7 +176,7 @@ runs:
       id: sweep
       shell: bash
       env:
-        SNIFF_ACTION_BINARY: ${{ inputs.binary_path != '' && inputs.binary_path || steps.bin-cache-key.outputs.bin_path }}
+        SNIFF_ACTION_BINARY: ${{ inputs.binary_path != '' && inputs.binary_path || (steps.prebuilt.outputs.downloaded == 'true' && steps.prebuilt.outputs.bin_path || steps.bin-cache-key.outputs.bin_path) }}
         SNIFF_ACTION_PATH: ${{ inputs.path }}
         SNIFF_ACTION_SINCE: ${{ inputs.since }}
         SNIFF_ACTION_CHECK: ${{ inputs.check }}

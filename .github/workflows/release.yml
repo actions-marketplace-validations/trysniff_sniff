@@ -1,0 +1,265 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build/publish (e.g. v0.5.1)"
+        required: true
+        type: string
+      publish_npm:
+        description: "Publish @trysniff/sniff packages to npm"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: validate-tag
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Verify tag matches Cargo.toml version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo_ver="$(PYTHONPATH=tools/npm python3 -c 'import stage_packages as s; from pathlib import Path; print(s.read_cargo_version(Path(".")))')"
+          expected_tag="v${cargo_ver}"
+          if [ "$INPUT_TAG" != "$expected_tag" ]; then
+            echo "::error::Tag ${INPUT_TAG} does not match Cargo.toml version ${cargo_ver} (expected ${expected_tag})."
+            exit 1
+          fi
+          echo "tag=${expected_tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${cargo_ver}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build-${{ matrix.target }}
+    needs: validate
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            exe: sniff
+            ext: tar.gz
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe: sniff
+            ext: tar.gz
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            exe: sniff
+            ext: tar.gz
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            exe: sniff
+            ext: tar.gz
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            exe: sniff.exe
+            ext: zip
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            exe: sniff.exe
+            ext: zip
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --target "${{ matrix.target }}" --bin sniff
+
+      - name: Smoke-test native binary
+        shell: bash
+        env:
+          BIN: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          "$BIN" --version | grep -F "sniff ${VER}"
+          "$BIN" --help | grep -F "Find broken contracts and structural slop"
+
+      - name: Package release archive and raw binary
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/npm-bin/$TARGET"
+          cp "target/$TARGET/release/$EXE" "$RUNNER_TEMP/npm-bin/$TARGET/$EXE"
+
+          stage="$RUNNER_TEMP/archive-stage"
+          mkdir -p "$stage"
+          cp "target/$TARGET/release/$EXE" LICENSE README.md "$stage/"
+          if [ "$EXT" = "tar.gz" ]; then
+            tar -czf "$RUNNER_TEMP/release-assets/sniff-${TAG}-${TARGET}.tar.gz" -C "$stage" "$EXE" LICENSE README.md
+          else
+            python -c 'import sys, zipfile; from pathlib import Path
+z = Path(sys.argv[1]); s = Path(sys.argv[2])
+with zipfile.ZipFile(z, "w", compression=zipfile.ZIP_DEFLATED) as out:
+    for f in sys.argv[3:]:
+        out.write(s / f, f)
+' "$RUNNER_TEMP/release-assets/sniff-${TAG}-${TARGET}.zip" "$stage" "$EXE" LICENSE README.md
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-asset-${{ matrix.target }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: npm-bin-${{ matrix.target }}
+          path: ${{ runner.temp }}/npm-bin/${{ matrix.target }}/${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 7
+
+  github-release:
+    name: publish-github-release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: release-asset-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          sha256sum sniff-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest release archives
+        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
+        with:
+          subject-path: "${{ runner.temp }}/assets/sniff-*"
+
+      - name: Upload assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP"/assets/* --clobber
+          else
+            gh release create "$TAG" "$RUNNER_TEMP"/assets/* --title "Sniff ${TAG}" --generate-notes
+          fi
+
+  publish-npm:
+    name: publish-npm
+    needs: [validate, build, github-release]
+    if: github.event_name == 'push' || inputs.publish_npm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: npm-bin-*
+          path: ${{ runner.temp }}/downloaded-bins
+
+      - name: Stage @trysniff/sniff npm packages
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins"
+          for dir in "$RUNNER_TEMP"/downloaded-bins/npm-bin-*; do
+            target="${dir##*npm-bin-}"
+            mkdir -p "$RUNNER_TEMP/bins/$target"
+            cp "$dir"/* "$RUNNER_TEMP/bins/$target/"
+          done
+          python3 tools/npm/stage_packages.py \
+            --repo-root . \
+            --binaries-dir "$RUNNER_TEMP/bins" \
+            --output-dir "$RUNNER_TEMP/npm-packages" \
+            --version "$TAG"
+
+      - name: Publish packages to npm
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::notice::NPM_TOKEN secret is not set; attempting npm OIDC Trusted Publishing."
+          fi
+          for pkg in \
+            sniff-linux-x64-gnu \
+            sniff-linux-arm64-gnu \
+            sniff-darwin-x64 \
+            sniff-darwin-arm64 \
+            sniff-win32-x64-msvc \
+            sniff-win32-arm64-msvc \
+            sniff; do
+            pkg_name="$(node -p "require('$RUNNER_TEMP/npm-packages/$pkg/package.json').name")"
+            if npm view "${pkg_name}@${VER}" version >/dev/null 2>&1; then
+              echo "Already published: ${pkg_name}@${VER} (skipping)"
+              continue
+            fi
+            echo "Publishing ${pkg_name}@${VER}..."
+            (cd "$RUNNER_TEMP/npm-packages/$pkg" && npm publish --access public --provenance)
+          done

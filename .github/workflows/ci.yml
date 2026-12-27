@@ -40,10 +40,12 @@ jobs:
       - name: Run Rust test suite
         run: cargo test --all-targets --locked
 
-      - name: Run Action and release helper tests
+      - name: Run Action, npm, and release helper tests
         run: |
-          python3 -m unittest tools/action/test_run_digest.py -v
+          python3 -m unittest discover -s tools/action -p 'test_*.py' -v
+          python3 -m unittest discover -s tools/npm -p 'test_*.py' -v
           python3 -m unittest discover -s tools/release -p 'test_*.py' -v
+          node --check npm/sniff/bin/sniff.js
 
       - name: Verify crate packaging
         run: |

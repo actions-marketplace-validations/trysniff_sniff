@@ -1,0 +1,81 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stage_packages  # noqa: E402
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestStageNpmPackages(unittest.TestCase):
+    def _make_fake_binaries(self, root: Path) -> Path:
+        bins = root / "bins"
+        for plat in stage_packages.PLATFORMS:
+            target_dir = bins / plat["target"]
+            target_dir.mkdir(parents=True, exist_ok=True)
+            (target_dir / plat["exe"]).write_bytes(b"fake-sniff-binary")
+        return bins
+
+    def test_stages_all_six_platform_packages_and_wrapper(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bins = self._make_fake_binaries(tmp)
+            out = tmp / "staged"
+            version = stage_packages.read_cargo_version(REPO_ROOT)
+
+            dirs = stage_packages.stage_packages(REPO_ROOT, bins, out, f"v{version}")
+            self.assertEqual(len(dirs), 7)
+            self.assertEqual(dirs[-1].name, "sniff")
+
+            wrapper = json.loads((out / "sniff" / "package.json").read_text(encoding="utf-8"))
+            self.assertEqual(wrapper["name"], "@trysniff/sniff")
+            self.assertEqual(wrapper["version"], version)
+            self.assertEqual(wrapper["license"], "Apache-2.0")
+            self.assertEqual(wrapper["bin"], {"sniff": "bin/sniff.js"})
+            self.assertEqual(len(wrapper["optionalDependencies"]), 6)
+
+            for plat in stage_packages.PLATFORMS:
+                self.assertEqual(wrapper["optionalDependencies"][plat["pkg"]], version)
+                pkg_dir = out / plat["dir"]
+                pkg = json.loads((pkg_dir / "package.json").read_text(encoding="utf-8"))
+                self.assertEqual(pkg["name"], plat["pkg"])
+                self.assertEqual(pkg["version"], version)
+                self.assertEqual(pkg["os"], plat["os"])
+                self.assertEqual(pkg["cpu"], plat["cpu"])
+                self.assertTrue((pkg_dir / "bin" / plat["exe"]).is_file())
+                self.assertTrue((pkg_dir / "LICENSE").is_file())
+
+    def test_rejects_version_mismatch_against_cargo_toml(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bins = self._make_fake_binaries(tmp)
+            with self.assertRaisesRegex(ValueError, "does not match Cargo.toml"):
+                stage_packages.stage_packages(REPO_ROOT, bins, tmp / "staged", "99.99.99")
+
+    def test_launcher_invokes_override_binary_when_node_is_available(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        launcher = REPO_ROOT / "npm" / "sniff" / "bin" / "sniff.js"
+        env = dict(os.environ)
+        env["SNIFF_BINARY_PATH"] = node
+        res = subprocess.run(
+            [node, str(launcher), "-e", "console.log('sniff-launcher-ok')"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("sniff-launcher-ok", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
