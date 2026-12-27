@@ -2,6 +2,12 @@
 
 All notable changes to Sniff will be documented here.
 
+## 0.5.1 - 2026-12-27
+
+- Add prebuilt 6-platform release binaries (Linux x64/arm64, macOS x64/arm64, Windows x64/arm64) with `SHA256SUMS` and build provenance attestation on tagged releases.
+- Add `@trysniff/sniff` npm package (`npx @trysniff/sniff`) wrapping the prebuilt native binaries with zero Rust toolchain setup.
+- Upgrade `action.yml` to download and SHA-256-verify prebuilt release binaries automatically (falling back to source builds on non-release refs) and add GitHub Marketplace `branding`.
+
 ## 0.5.0 - 2026-12-27
 
 - Replace the legacy external-indexer stack with a standalone whole-repo Rust static analysis engine (`oxc_parser`, `rustpython-parser`, `syn`) supporting TypeScript/JavaScript, Python, and Rust with zero language-server setup.
