@@ -3,6 +3,7 @@
   <h1>Sniff</h1>
   <p><strong>Whole-repo structural slop and drift analyzer for TypeScript/JavaScript, Python, and Rust.</strong></p>
   <p>
+    <a href="https://www.npmjs.com/package/@trysniff/sniff"><img src="https://img.shields.io/npm/v/%40trysniff%2Fsniff.svg" alt="npm version"></a>
     <a href="https://crates.io/crates/sniff-cli"><img src="https://img.shields.io/crates/v/sniff-cli.svg" alt="crates.io version"></a>
     <a href="https://github.com/trysniff/sniff/actions/workflows/ci.yml"><img src="https://github.com/trysniff/sniff/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 license"></a>
@@ -15,24 +16,18 @@ Sniff indexes your whole repository with zero language-server setup to catch cro
 
 From running `sniff --since 03862c4 --check slop` on `google-gemini/gemini-cli`:
 
-```markdown
-### [MEDIUM] `s9-scattered-helper` — `packages/cli/src/config/extensions/extensionContentSummary.ts:208` (`isRecord`)
-
-- **Related location:** `packages/cli/src/utils/settingsUtils.ts:126` (`isRecord`)
-- **Proof fact:** [Grew 8 -> 9 files since 03862c4: +packages/cli/src/config/extensions/extensionContentSummary.ts]
-  Scattered helper `isRecord` duplicated across 9 files. Canonical candidate: `packages/cli/src/utils/settingsUtils.ts:126`.
-- **Analysis:** `isRecord` is re-implemented in 9 files with near-identical 3-line bodies. The canonical copy at
-  `settingsUtils.ts:126` lacks the `!Array.isArray` check present in `extensionContentSummary.ts:208`, so the two
-  already disagree on semantics.
-- **Actionable Fix:** Export a single `isRecord` and replace the 9 local copies with imports; standardize on the
-  stricter `!Array.isArray(value)` implementation and audit call sites that relied on arrays passing.
-```
+> **`[MEDIUM]` `s9-scattered-helper`** — `packages/cli/src/config/extensions/extensionContentSummary.ts:208` (`isRecord`)
+>
+> - **Related location:** `packages/cli/src/utils/settingsUtils.ts:126` (`isRecord`)
+> - **Proof fact:** `[Grew 8 -> 9 files since 03862c4]` Scattered helper `isRecord` duplicated across 9 files. Canonical candidate: `packages/cli/src/utils/settingsUtils.ts:126`.
+> - **Analysis:** `isRecord` is re-implemented in 9 files with near-identical 3-line bodies. The canonical copy at `settingsUtils.ts:126` lacks the `!Array.isArray` check present in `extensionContentSummary.ts:208`, so the two already disagree on semantics.
+> - **Actionable Fix:** Export a single `isRecord` and replace the 9 local copies with imports; standardize on the stricter `!Array.isArray(value)` implementation and audit call sites that relied on arrays passing.
 
 ---
 
 ## Quickstart
 
-Run directly with Node.js (no Rust required):
+Run with `npx`:
 
 ```console
 npx @trysniff/sniff --offline --check slop
