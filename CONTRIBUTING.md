@@ -1,10 +1,10 @@
 # Contributing to Sniff
 
-Thank you for helping make Sniff a more trustworthy slop finder.
+Thank you for helping make Sniff a better structural slop and drift analyzer.
 
 ## Before You Start
 
-Read the [README](README.md), [SECURITY.md](SECURITY.md), and
+Read [README.md](README.md), [SECURITY.md](SECURITY.md), and
 [TRADEMARKS.md](TRADEMARKS.md). Do not include API keys, `.env` files, private
 source code, or generated `sniff-report.md` files in commits.
 
@@ -12,66 +12,28 @@ source code, or generated `sniff-report.md` files in commits.
 
 Install stable Rust, then run the verification suite from the repository root:
 
-```powershell
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all --locked
+```console
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-targets --locked
+python3 -m unittest tools/action/test_run_digest.py
+python3 -m unittest discover -s tools/release -p 'test_*.py'
 cargo package --locked --target-dir target/package-check
 ```
 
-Use local mock endpoints and fixtures for analyzer tests. Do not add tests that
-call a real paid model provider or require a secret.
-
-## Publishing
-
-The crates.io package is `sniff-cli`; it installs the `sniff` executable. Before
-publishing, run `cargo package --locked --target-dir target/package-check` and
-`cargo publish --dry-run --locked --target-dir target/publish-check`. Keeping
-package verification artifacts isolated prevents them from replacing the
-workspace binary used for local dogfood runs.
-After the first publish, the `github:trysniff:maintainers` team should be added
-as a crates.io owner:
-
-```powershell
-cargo owner --add github:trysniff:maintainers sniff-cli
-```
-
-Never commit a crates.io token. Use `cargo login` locally or a protected release
-workflow secret.
-
-## Analyzer Changes
-
-Sniff is a slop finder, not a generic bug or security scanner. Changes to
-classification, evidence, roles, prompts, parsing, retries, or report output
-should include a focused regression or gold test. A finding must remain tied to
-exact source evidence and a recognized slop reason.
-
-When changing review orchestration, verify that normal scans still review every
-method, `--only-files` still reviews every file, and failures cannot produce a
-partial report.
+Use local fixtures or mock HTTP servers for tests. Do not add tests that call a
+paid model provider or require secrets.
 
 ## Pull Requests
 
 - Keep each pull request focused on one change.
-- Explain the user-visible behavior and the slop-detection impact.
-- Add or update tests for behavior changes.
-- Run the full local verification suite before opening the pull request.
-- Do not bypass CI, force-push `main`, or commit generated reports.
+- Add or update regression tests for analyzer or CLI behavior changes.
+- Run the verification suite locally before opening a pull request.
+- For false-positive reports or fixes, include minimal reproducible source
+  without private code or secrets.
 
-For false-positive fixes, include the affected path, method or file, the old
-finding, the exact source evidence, and why the new behavior is correct. Remove
-secrets and private source before sharing examples.
+## Questions and Issues
 
-## Commit Messages
-
-Use short imperative messages, for example:
-
-```text
-Reject unsupported file-level evidence
-```
-
-## Questions and Discussions
-
-Use a GitHub issue for reproducible behavior, false positives, or feature
-proposals. Use the security process in [SECURITY.md](SECURITY.md) for
-vulnerabilities and never disclose their details publicly.
+Use GitHub issues for reproducible bugs, false positives, or feature proposals.
+For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of
+opening a public issue.
