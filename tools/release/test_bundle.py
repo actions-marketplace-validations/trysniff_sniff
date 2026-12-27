@@ -21,7 +21,7 @@ METADATA = {
             "name": "sniff-cli",
             "version": "0.2.2",
             "source": None,
-            "license": "AGPL-3.0-only",
+            "license": "Apache-2.0",
         },
         {
             "id": "dependency",

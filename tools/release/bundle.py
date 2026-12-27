@@ -87,11 +87,13 @@ def create(root, binary, metadata_path, rustc_path, output, target, commit, epoc
         raise ValueError("Invalid package version")
     name = "bin/sniff.exe" if "windows" in target else "bin/sniff"
     files = {name: binary.read_bytes()}
-    notices = [
-        root / "LICENSE",
-        root / "THIRD_PARTY_NOTICES.md",
-        *sorted((root / "LICENSES").glob("*.txt")),
-    ]
+    notices = [root / "LICENSE"]
+    third_party = root / "THIRD_PARTY_NOTICES.md"
+    if third_party.is_file():
+        notices.append(third_party)
+    licenses_dir = root / "LICENSES"
+    if licenses_dir.is_dir():
+        notices.extend(sorted(licenses_dir.glob("*.txt")))
     for path in notices:
         files[path.relative_to(root).as_posix()] = path.read_bytes()
     files["INSTALL.md"] = (Path(__file__).parent / "INSTALL.md").read_bytes()

@@ -2,6 +2,15 @@
 
 All notable changes to Sniff will be documented here.
 
+## 0.5.0 - 2026-12-27
+
+- Replace the legacy external-indexer stack with a standalone whole-repo Rust static analysis engine (`oxc_parser`, `rustpython-parser`, `syn`) supporting TypeScript/JavaScript, Python, and Rust with zero language-server setup.
+- Add structural slop and drift detection for duplicated domain knowledge (`s8-duplicated-knowledge`), scattered helpers with behavioral drift (`s9-scattered-helper`), semantic clones (`s3`), dead helpers (`s4`), constant-plumbed parameters (`s2`), pass-through wrappers (`s1`), and optional cross-caller contract checks (`--check contracts`).
+- Add `--since <rev>` delta mode to compare against any baseline commit or tag in memory and report only newly introduced findings and grown duplications (`[New]` / `[Grew M -> N files]`), staying silent when nothing drifted.
+- Add `$0` local `--offline` mode, `--format json`, `--baseline` / `--write-baseline`, inline `sniff-ignore` suppressions, and OpenAI-compatible online verification defaulting to DeepSeek `deepseek-flash`.
+- Add a composite GitHub Action (`action.yml`) for PR comments, release tag checks, and on-demand `--since` runs.
+- Relicense from `AGPL-3.0-only` to `Apache-2.0` and refresh project branding and documentation (`README.md`, `USAGE.md`).
+
 ## 0.4.0 - 2026-12-19
 
 - Upgrade scattered state-machine analysis to partition workflow fields by owning type and value domain, extract guarded state transitions, and flag unguarded bypass writes without conflating unrelated fields that share generic names like `status`.
